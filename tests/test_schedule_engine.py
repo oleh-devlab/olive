@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -250,24 +251,35 @@ class FakeSolver:
 
     Each solve is numbered in its status. `hold()` keeps every solve waiting
     until `let_go()`, which is how a test gets something done while a solve has
-    read the data and not yet finished.
+    read the data and not yet finished. Like the real one it gives up, and
+    returns None, once the engine sets `stop` — unless `stoppable` is turned
+    off, which is the vendored scheduler from before it could be stopped.
     """
 
     def __init__(self):
         self.calls = 0
+        self.stopped = 0
+        self.stoppable = True
         self.started = threading.Event()
         self.released = threading.Event()
         self.released.set()
         self.fail_next: Exception | None = None
         self.on_call = lambda: None
 
-    def __call__(self, client_ID: int) -> SolvedSchedule:
+    def __call__(self, client_ID: int, stop: threading.Event) -> SolvedSchedule | None:
         self.calls += 1
         number = self.calls
         self.on_call()
         self.started.set()
-        self.released.wait(5)
 
+        deadline = time.monotonic() + 5
+        while not self.released.wait(0.01) and time.monotonic() < deadline:
+            if self.stoppable and stop.is_set():
+                break
+
+        if self.stoppable and stop.is_set():
+            self.stopped += 1
+            return None
         if self.fail_next is not None:
             error, self.fail_next = self.fail_next, None
             raise error
@@ -374,7 +386,93 @@ class TestTheLastSolve(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.solver.calls, 2)
         self.assertEqual(schedule.status, "solve 2")
 
+    async def test_a_write_stops_the_solve_it_made_out_of_date(self):
+        # Held for the whole test: only being stopped can end the first solve.
+        self.solver.hold()
+        caller = asyncio.create_task(engine.get_solved_schedule(USER))
+        await self.solver.wait_until_started()
+
+        self.write()
+        while self.solver.calls < 2:
+            await asyncio.sleep(0.01)
+        self.solver.let_go()
+        schedule = await caller
+
+        self.assertEqual(self.solver.stopped, 1)
+        self.assertEqual(schedule.status, "solve 2")
+
+    async def test_a_stopped_solve_is_neither_kept_nor_counted(self):
+        self.solver.hold()
+        caller = asyncio.create_task(engine.get_solved_schedule(USER))
+        await self.solver.wait_until_started()
+
+        self.write()
+        while self.solver.calls < 2:
+            await asyncio.sleep(0.01)
+
+        self.assertNotIn(USER, engine._last_solves)
+        engine.schedule_stats.record.assert_not_called()
+
+        self.solver.let_go()
+        await caller
+        engine.schedule_stats.record.assert_called_once()
+
+    async def test_a_run_of_edits_is_answered_once_after_the_last(self):
+        # More of them than a caller would sit through if each had to be solved to its end.
+        edits = engine.MAX_SOLVES_PER_CALL + 2
+        self.solver.hold()
+        caller = asyncio.create_task(engine.get_solved_schedule(USER))
+
+        for edit in range(1, edits + 1):
+            while self.solver.calls < edit:
+                await asyncio.sleep(0.01)
+            self.write()
+        while self.solver.calls < edits + 1:
+            await asyncio.sleep(0.01)
+        self.solver.let_go()
+        schedule = await caller
+
+        self.assertEqual(self.solver.stopped, edits)
+        self.assertEqual(schedule.status, f"solve {edits + 1}")
+        engine.schedule_stats.record.assert_called_once()
+
+    async def test_a_write_stops_nobody_else_s_solve(self):
+        self.solver.hold()
+        caller = asyncio.create_task(engine.get_solved_schedule(USER))
+        await self.solver.wait_until_started()
+
+        self.write(OTHER_USER)
+        self.solver.let_go()
+        schedule = await caller
+
+        self.assertEqual(self.solver.stopped, 0)
+        self.assertEqual(schedule.status, "solve 1")
+
+    async def test_a_write_with_no_solve_running_stops_nothing_later(self):
+        self.write()
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.stopped, 0)
+        self.assertEqual(schedule.status, "solve 1")
+
+    async def test_a_scheduler_that_cannot_be_stopped_is_solved_to_the_end_and_again(self):
+        self.solver.stoppable = False
+        self.solver.hold()
+        caller = asyncio.create_task(engine.get_solved_schedule(USER))
+        await self.solver.wait_until_started()
+
+        self.write()
+        self.solver.let_go()
+        schedule = await caller
+
+        self.assertEqual(self.solver.calls, 2)
+        self.assertEqual(schedule.status, "solve 2")
+
     async def test_data_that_never_stops_changing_still_gets_an_answer(self):
+        # Only a scheduler that cannot be stopped gets this far: each solve
+        # runs to its end over data that has already moved on.
+        self.solver.stoppable = False
         self.solver.on_call = lambda: schedule_provider._data_changed(USER)
 
         schedule = await engine.get_solved_schedule(USER)
@@ -422,3 +520,68 @@ class TestTheLastSolve(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def solved_as(packer_status: str) -> FakeResult:
+    """A result the way the vendored scheduler reports how its solve went."""
+    result = FakeResult()
+    result.packer_status = result.status = packer_status
+    result.is_successful = packer_status in ("OPTIMAL", "FEASIBLE")
+    return result
+
+
+class FakeScheduler:
+    """What `_load_scheduler` hands over, recording how it was asked to solve."""
+
+    def __init__(self, result, during=lambda: None):
+        self.result = result
+        self.during = during
+        self.kwargs = None
+
+    def solve(self, **kwargs):
+        self.kwargs = kwargs
+        self.during()
+        return self.result
+
+
+class TestStoppingTheSolver(unittest.TestCase):
+    """What `_solve_sync` itself makes of a stop, the vendored scheduler stood in for."""
+
+    def solve(self, scheduler, stop, stoppable=True):
+        provider = mock.Mock()
+        provider.get_planning_days.return_value = 7
+        with (
+            mock.patch.object(engine, "ScheduleProvider", return_value=provider),
+            mock.patch.object(engine, "_load_scheduler", return_value=scheduler),
+            mock.patch.object(engine, "_STOPPABLE", stoppable),
+        ):
+            return engine._solve_sync(USER, stop)
+
+    def test_the_scheduler_is_handed_the_stop(self):
+        stop = threading.Event()
+        scheduler = FakeScheduler(solved_as("OPTIMAL"))
+
+        self.solve(scheduler, stop)
+
+        self.assertIs(scheduler.kwargs["stop"], stop)
+
+    def test_a_stopped_solve_is_not_mistaken_for_a_timeout(self):
+        # Stopped before it found anything, CP-SAT answers UNKNOWN — the very
+        # status a solve that ran out of time has.
+        stop = threading.Event()
+        scheduler = FakeScheduler(solved_as("UNKNOWN"), during=stop.set)
+
+        self.assertIsNone(self.solve(scheduler, stop))
+
+    def test_a_solve_that_timed_out_on_its_own_still_says_so(self):
+        with self.assertRaises(TimeoutError):
+            self.solve(FakeScheduler(solved_as("UNKNOWN")), threading.Event())
+
+    def test_a_scheduler_that_cannot_be_stopped_is_not_handed_one(self):
+        stop = threading.Event()
+        scheduler = FakeScheduler(solved_as("OPTIMAL"), during=stop.set)
+
+        schedule = self.solve(scheduler, stop, stoppable=False)
+
+        self.assertNotIn("stop", scheduler.kwargs)
+        self.assertIsNotNone(schedule)

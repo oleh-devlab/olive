@@ -1,6 +1,8 @@
 import asyncio
 import collections
 import datetime
+import inspect
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -10,7 +12,7 @@ import settings
 from core.time_utils import tz
 from modules.automatic_timetable_py.src.scheduler import Scheduler
 from modules.schedule_models import ScheduleItem, SolvedSchedule
-from modules.schedule_provider import ScheduleProvider, data_revision
+from modules.schedule_provider import ScheduleProvider, data_revision, on_data_change
 from modules import schedule_stats
 
 _solver_lock = asyncio.Lock()
@@ -29,9 +31,29 @@ class _Solve:
 _last_solves: dict[int, _Solve] = {}
 _running: dict[int, asyncio.Task] = {}
 
-# Data that keeps changing under each solve would otherwise send a caller round
-# for ever; after this many it gets the latest one there is.
+# What ends the solver early for the user it is running for: set by a write to
+# their data, which makes the answer it is working on one nobody will be shown.
+# A solve can take minutes, and they are minutes of every other user's wait too.
+_stops: dict[int, threading.Event] = {}
+
+# Whether the vendored scheduler can be stopped at all. One pinned before it
+# learnt to runs every solve to its end, as all of them used to.
+_STOPPABLE = "stop" in inspect.signature(Scheduler.solve).parameters
+
+# A solve that ran to its end over data that changed under it sends the caller
+# round again, and with a scheduler that cannot be stopped that could go on for
+# ever; after this many the caller gets the latest one there is. A solve that
+# was stopped is not counted: it cost no more than the wait for the write.
 MAX_SOLVES_PER_CALL = 3
+
+
+def _stop_outdated_solve(client_ID: int):
+    stop = _stops.get(client_ID)
+    if stop is not None:
+        stop.set()
+
+
+on_data_change(_stop_outdated_solve)
 
 
 def format_skipped_routines(skipped) -> list[str]:
@@ -155,7 +177,8 @@ def items_from_result(result) -> list[ScheduleItem]:
     return items
 
 
-def _solve_sync(client_ID: int) -> SolvedSchedule:
+def _solve_sync(client_ID: int, stop: threading.Event) -> SolvedSchedule | None:
+    """Solve the user's schedule, or return None if `stop` cut the solve short."""
     computed_at = datetime.datetime.now(tz)
     provider = ScheduleProvider()
     planning_days = provider.get_planning_days(client_ID)
@@ -167,10 +190,18 @@ def _solve_sync(client_ID: int) -> SolvedSchedule:
     # Pass the timezone-aware start time so that it matches the timezone-aware deadlines
     now_tz = computed_at.replace(second=0, microsecond=0)
     workers = getattr(settings, "schedule_compute_workers", 1)
+    stoppable = {"stop": stop} if _STOPPABLE else {}
 
     start_perf = time.perf_counter()
-    result = scheduler.solve(start_time=now_tz, timeouts=provider.get_timeouts(client_ID), num_search_workers=workers)
+    result = scheduler.solve(
+        start_time=now_tz, timeouts=provider.get_timeouts(client_ID), num_search_workers=workers, **stoppable
+    )
     solve_time = time.perf_counter() - start_perf
+
+    # A stopped solve comes back with whatever it had by then, most often
+    # nothing — which must not be read as the solver timing out.
+    if _STOPPABLE and stop.is_set():
+        return None
 
     if result.packer_status == "UNKNOWN":
         raise TimeoutError(
@@ -193,14 +224,26 @@ def _solve_sync(client_ID: int) -> SolvedSchedule:
     )
 
 
-async def _solve(client_ID: int) -> _Solve:
-    """Run the solver for one user, off the event loop, and keep what it made."""
+async def _solve(client_ID: int) -> _Solve | None:
+    """Run the solver for one user, off the event loop, and keep what it made.
+
+    None is a solve stopped because the user's data changed under it.
+    """
     async with _solver_lock:
         # Taken right before the solve reads the data, on the event loop the
         # commands, the agent and the web editor all write from: a write after
-        # this is one the solve may have missed, and shows as a newer revision.
+        # this is one the solve may have missed, and shows as a newer revision
+        # — and, from here until the solver returns, stops it.
         revision = data_revision(client_ID)
-        schedule = await asyncio.to_thread(_solve_sync, client_ID)
+        stop = threading.Event()
+        _stops[client_ID] = stop
+        try:
+            schedule = await asyncio.to_thread(_solve_sync, client_ID, stop)
+        finally:
+            del _stops[client_ID]
+
+    if schedule is None:
+        return None
 
     # Every solve passes through here — the loop's, the reader's and the
     # agent's alike — so this is the one place that has to count them. A
@@ -233,19 +276,28 @@ async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedS
     data that has moved on — a schedule starts at the moment it was solved.
     The loop's tick and the reader's refresh button ask for one. Either way a
     solve already running for the user is joined rather than doubled.
+
+    A write while a solve is running stops it, and the callers waiting on it
+    start the next one over the new data — so a run of edits is answered once,
+    after the last of them, rather than once each.
     """
-    solve = None
-    for _ in range(MAX_SOLVES_PER_CALL):
+    outdated = 0
+    while True:
         last = _last_solves.get(client_ID)
         if not force and last is not None and last.revision == data_revision(client_ID):
             return last.schedule
 
         solve = await _join_or_start(client_ID)
+
+        # Either way the data changed while that solve was reading it, so any
+        # solve from here on is new enough.
+        force = False
+
+        if solve is None:
+            continue
         if solve.revision == data_revision(client_ID):
             return solve.schedule
 
-        # The data changed while that solve was reading it, so what it made is
-        # already out of date — and any solve from here on is new enough.
-        force = False
-
-    return solve.schedule
+        outdated += 1
+        if outdated >= MAX_SOLVES_PER_CALL:
+            return solve.schedule

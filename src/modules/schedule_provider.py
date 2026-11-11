@@ -1,6 +1,7 @@
 import collections
 import datetime
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import settings
@@ -30,8 +31,20 @@ def data_revision(user_id: int) -> int:
     return _revisions[int(user_id)]
 
 
+# Called with the user's id on every such write. The engine listens here, to
+# stop a solve the write has just made out of date; it imports this module, so
+# it cannot be called by name.
+_change_listeners: list[Callable[[int], None]] = []
+
+
+def on_data_change(listener: Callable[[int], None]):
+    _change_listeners.append(listener)
+
+
 def _data_changed(user_id: int):
     _revisions[int(user_id)] += 1
+    for listener in _change_listeners:
+        listener(int(user_id))
 
 
 def get_data_dir() -> Path:
