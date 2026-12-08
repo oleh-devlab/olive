@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { api } from "./api";
 import type { Column, Context, Draft, Row, Shown } from "./columns";
+import { Check, Close, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
 export interface TableConfig<T extends Item> {
@@ -30,15 +31,22 @@ interface Props<T extends Item> {
   renewOnVersion?: boolean;
 }
 
-export function Button(props: { text: string; title: string; onClick: () => void; className?: string }) {
+// An icon button in a row's actions: what it does is its title and label.
+export function Button(props: { icon: ReactNode; title: string; onClick: () => void; className?: string }) {
   return (
-    <button type="button" title={props.title} aria-label={props.title} className={props.className} onClick={props.onClick}>
-      {props.text}
+    <button
+      type="button"
+      title={props.title}
+      aria-label={props.title}
+      className={props.className ? `ghost ${props.className}` : "ghost"}
+      onClick={props.onClick}
+    >
+      {props.icon}
     </button>
   );
 }
 
-function shown(value: Shown): { text: string | number; className?: string; title?: string } {
+function shown(value: Shown): { text: ReactNode; className?: string; title?: string } {
   return typeof value === "object" ? value : { text: value };
 }
 
@@ -189,13 +197,9 @@ export function Table<T extends Item>({
           );
         })}
         <td className="actions">
-          <button type="button" title="Edit" aria-label="Edit" onClick={() => startEdit(item)}>
-            ✎
-          </button>
+          <Button icon={<Pencil />} title="Edit" onClick={() => startEdit(item)} />
           {actions?.(item)}
-          <button type="button" title="Delete" aria-label="Delete" className="danger" onClick={() => void remove(item)}>
-            ✕
-          </button>
+          <Button icon={<Close />} title="Delete" className="danger" onClick={() => void remove(item)} />
         </td>
       </tr>
     );
@@ -239,16 +243,15 @@ export function Table<T extends Item>({
               className="primary"
               onClick={() => void save(draft, id)}
             >
+              <Plus />
               Add
             </button>
           ) : (
             <>
               <button type="button" title="Save" aria-label="Save" className="primary" onClick={() => void save(draft, id)}>
-                ✓
+                <Check />
               </button>
-              <button type="button" title="Cancel" aria-label="Cancel" onClick={() => setEditing(null)}>
-                ↺
-              </button>
+              <Button icon={<Undo />} title="Cancel" onClick={() => setEditing(null)} />
             </>
           )}
         </td>

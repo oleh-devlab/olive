@@ -4,6 +4,7 @@ import {
   idsColumn,
   nameColumn,
   numberColumn,
+  priorityColumn,
   repeatColumn,
   text,
   textColumn,
@@ -28,7 +29,7 @@ export const TASKS: TableConfig<Task> = {
   columns: [
     nameColumn("New task"),
     numberColumn("duration", "Duration", { min: 1, title: "Minutes still left" }),
-    numberColumn("priority", "P.", { min: 0, max: 10, title: PRIORITY_TITLE }),
+    priorityColumn(PRIORITY_TITLE),
     deadlineColumn(),
     numberColumn("max_chunk_duration", "Session", { min: 1, blank: "whole", title: "Longest session, min" }),
     numberColumn("min_chunk_duration", "Min.", { min: 0, blank: "auto", title: "Shortest session, min" }),
@@ -41,7 +42,15 @@ export const TASKS: TableConfig<Task> = {
 const routineType: Column<Routine> = {
   label: "Type",
   title: "Fixed: at a set time. Flexible: anywhere before its deadline.",
-  view: (item) => (item.type === "fixed" ? "Fixed" : "Flexible"),
+  // Marked in the colour the calendar draws it in.
+  view: (item) => ({
+    text: (
+      <span className={`kind entry-${item.type}_routine`}>
+        <span className="swatch" />
+        {item.type === "fixed" ? "Fixed" : "Flexible"}
+      </span>
+    ),
+  }),
   init: (item) => ({ type: item?.type ?? "fixed" }),
   edit: (draft, set, _context, autoFocus) => (
     <select autoFocus={autoFocus} value={text(draft, "type")} onChange={(e) => set({ type: e.target.value })}>
@@ -75,7 +84,10 @@ const routineTime: Column<Routine> = {
 const routineSkip: Column<Routine> = {
   label: "Skipped until",
   title: "Left out of the schedule up to and including this date",
-  view: (item) => skippedUntil(item),
+  view: (item) => {
+    const until = skippedUntil(item);
+    return until === "—" ? until : { text: <span className="badge skipped">{until}</span> };
+  },
   init: (item) => ({ skipped: item ? skippedUntil(item) : "" }),
   edit: (draft) => text(draft, "skipped"),
   read: () => {},
@@ -94,7 +106,7 @@ export const ROUTINES: TableConfig<Routine> = {
     routineType,
     routineTime,
     numberColumn("duration", "Duration", { min: 1, title: "Minutes" }),
-    numberColumn("priority", "P.", { min: 0, max: 10, title: PRIORITY_TITLE }),
+    priorityColumn(PRIORITY_TITLE),
     numberColumn("break_duration", "Break", { min: 0, title: "Break after it, min" }),
     repeatColumn([
       ["daily", "Daily"],

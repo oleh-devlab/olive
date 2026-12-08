@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { ApiError } from "./api";
-import { WEEKDAYS, describeRepeat, displayDateTime, isPast, localToday, timeOf, wallClock } from "./dates";
+import { WEEKDAYS, describeRepeat, displayDateTime, isPast, isSoon, localToday, timeOf, wallClock } from "./dates";
 import type { Defaults, Item, Limits, Task, TimeBlock } from "./types";
 
 // While a row is being edited it is a draft: the text of each input, by key.
@@ -14,7 +14,9 @@ export interface Context {
   defaults: Defaults;
 }
 
-export type Shown = string | number | { text: string | number; className?: string; title?: string };
+// What a cell shows: its text, or that and more -- a badge, say -- with a class
+// and a tooltip of its own.
+export type Shown = string | number | { text: ReactNode; className?: string; title?: string };
 
 // Each column says how an item shows in it (`view`), what it keeps of the item
 // while it is edited (`init`), what edits that (`edit`, focused when a row has
@@ -109,6 +111,26 @@ export function numberColumn<T>(key: keyof T & string, label: string, options: N
   };
 }
 
+// How strongly a priority's badge is coloured: the higher, the darker, in the
+// accent's one hue. Nought places it anywhere, and is not a badge at all.
+function priorityLevel(priority: number): number {
+  if (priority >= 9) return 4;
+  if (priority >= 7) return 3;
+  if (priority >= 4) return 2;
+  return 1;
+}
+
+export function priorityColumn<T extends { priority: number }>(title: string): Column<T> {
+  const column = numberColumn<T>("priority", "P.", { min: 0, max: 10, title });
+  return {
+    ...column,
+    view: (item) =>
+      item.priority > 0
+        ? { text: <span className={`badge prio prio-${priorityLevel(item.priority)}`}>{item.priority}</span> }
+        : { text: "0", className: "muted" },
+  };
+}
+
 export function textColumn<T>(
   key: keyof T & string,
   label: string,
@@ -143,7 +165,13 @@ export function idsColumn<T extends { depends_on: number[] }>(label: string, tit
     label,
     title,
     view: (item, context) => ({
-      text: item.depends_on.map((id) => `#${id}`).join(", ") || "—",
+      text: item.depends_on.length
+        ? item.depends_on.map((id) => (
+            <span key={id} className="badge ref">
+              #{id}
+            </span>
+          ))
+        : "—",
       title: item.depends_on.map((id) => `#${id} ${nameOf(context.items, id)}`).join("\n"),
     }),
     init: (item) => ({ depends_on: (item?.depends_on ?? []).join(", ") }),
@@ -170,8 +198,13 @@ export function deadlineColumn(): Column<Task> {
     label: "Deadline",
     view: (item) =>
       isPast(item.deadline)
-        ? { text: displayDateTime(item.deadline), className: "overdue", title: "The deadline has passed" }
-        : displayDateTime(item.deadline),
+        ? {
+            text: <span className="badge overdue">{displayDateTime(item.deadline)}</span>,
+            title: "The deadline has passed",
+          }
+        : isSoon(item.deadline)
+          ? { text: <span className="badge soon">{displayDateTime(item.deadline)}</span>, title: "Due within two days" }
+          : displayDateTime(item.deadline),
     init: (item) => ({ deadline: wallClock(item?.deadline) }),
     edit: (draft, set, _context, autoFocus) => (
       <input

@@ -16,6 +16,7 @@ import {
   type Segment,
   type Spacing,
 } from "./calendar";
+import { Alert, ChevronLeft, ChevronRight, Refresh } from "./icons";
 import type { EntryType, ScheduleEntry, SolvedSchedule, Task } from "./types";
 
 const SPANS = [1, 3, 7];
@@ -152,47 +153,51 @@ export function Schedule({
       <div className="schedule-bar">
         <div className="schedule-nav">
           <span className="timer-slot" ref={toolbarSlot} />
-          <button
-            type="button"
-            title="Earlier"
-            aria-label="Earlier"
-            disabled={start === 0}
-            onClick={() => setFirst(Math.max(0, start - span))}
-          >
-            ◀
-          </button>
-          <button type="button" disabled={start === 0} onClick={() => setFirst(0)}>
-            Today
-          </button>
-          <button
-            type="button"
-            title="Later"
-            aria-label="Later"
-            disabled={start + span >= days.length}
-            onClick={() => setFirst(start + span)}
-          >
-            ▶
-          </button>
           <span className="schedule-range">{label}</span>
+          <div className="button-group">
+            <button
+              type="button"
+              title="Earlier"
+              aria-label="Earlier"
+              disabled={start === 0}
+              onClick={() => setFirst(Math.max(0, start - span))}
+            >
+              <ChevronLeft />
+            </button>
+            <button type="button" disabled={start === 0} onClick={() => setFirst(0)}>
+              Today
+            </button>
+            <button
+              type="button"
+              title="Later"
+              aria-label="Later"
+              disabled={start + span >= days.length}
+              onClick={() => setFirst(start + span)}
+            >
+              <ChevronRight />
+            </button>
+          </div>
         </div>
 
-        <div className="schedule-span" role="group" aria-label="Days shown">
-          {SPANS.map((count) => (
-            <button
-              key={count}
-              type="button"
-              aria-pressed={span === count}
-              onClick={() => {
-                setSpan(count);
-                onSpanChange?.(count);
-              }}
-            >
-              {count === 1 ? "Day" : `${count} days`}
-            </button>
-          ))}
+        <div className="schedule-span">
+          <div className="segmented" role="group" aria-label="Days shown">
+            {SPANS.map((count) => (
+              <button
+                key={count}
+                type="button"
+                aria-pressed={span === count}
+                onClick={() => {
+                  setSpan(count);
+                  onSpanChange?.(count);
+                }}
+              >
+                {count === 1 ? "Day" : `${count} days`}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
-            className="schedule-scroll"
+            className="toggle schedule-scroll"
             aria-pressed={scrollInside}
             title="Let a calendar much taller than the screen scroll inside itself, its day names in sight; off, the page scrolls instead"
             onClick={() => {
@@ -204,11 +209,17 @@ export function Schedule({
           </button>
         </div>
 
-        {schedule.status !== "NO_DATA" && <Legend />}
-
         <div className="schedule-solve">
-          <button type="button" className="primary" disabled={recalculating} onClick={() => void recalculate()}>
-            {recalculating ? "Calculating…" : "Recalculate"}
+          <button
+            type="button"
+            className="primary"
+            title="Recalculate"
+            aria-label={recalculating ? "Calculating…" : "Recalculate"}
+            disabled={recalculating}
+            onClick={() => void recalculate()}
+          >
+            <Refresh spinning={recalculating} />
+            <span className="label">{recalculating ? "Calculating…" : "Recalculate"}</span>
           </button>
         </div>
       </div>
@@ -228,10 +239,10 @@ export function Schedule({
 
 type Range = { from: number; to: number };
 
-
 // The room the calendar has on the screen: the window from where the
 // calendar starts down, less what goes below it -- the line of what did not
-// fit and the card's edge -- the day names' row included in its height.
+// fit and the legend, and the card's edge -- the day names' row included in
+// its height.
 const BELOW_PX = 34;
 const MIN_ROOM_PX = 320;
 const HEAD_PX = 26;
@@ -371,7 +382,9 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
         <span />
         {days.map((day) => (
           <span key={day} className={day === present.day ? "today" : undefined}>
-            {weekdayOf(day)} {shortDate(day)}
+            <span className="day-label">
+              {weekdayOf(day)} {shortDate(day)}
+            </span>
           </span>
         ))}
       </div>
@@ -385,7 +398,7 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
           ))}
         </div>
         {days.map((day) => (
-          <div key={day} className="calendar-day">
+          <div key={day} className={day === present.day ? "calendar-day today" : "calendar-day"}>
             {axis.hours.map((hour) => (
               <div key={hour} className="calendar-line" style={{ top: axis.y(hour * 60) }} />
             ))}
@@ -596,8 +609,9 @@ function Legend() {
   );
 }
 
-// What did not fit, under the calendar: one line for the tasks and the
-// routines both, and nothing at all when everything did.
+// The line under the calendar: what did not fit, the tasks and the routines
+// both, and the legend at its end -- out of the toolbar, which keeps to the
+// controls, and on a line the calendar leaves room for anyway (BELOW_PX).
 function Notes({ schedule, tasks }: { schedule: SolvedSchedule; tasks: Task[] }) {
   if (schedule.status === "NO_DATA") {
     return (
@@ -611,14 +625,17 @@ function Notes({ schedule, tasks }: { schedule: SolvedSchedule; tasks: Task[] })
     const name = tasks.find((task) => task.id === id)?.name;
     return name ? `#${id} ${name}` : `#${id}`;
   });
-  if (!skippedTasks.length && !schedule.skipped_routines.length) return null;
 
   return (
     <div className="calendar-notes">
-      <p className="warning">
-        {skippedTasks.length > 0 && <span>Did not fit: {skippedTasks.join(", ")}.</span>}
-        {schedule.skipped_routines.length > 0 && <span>Routines missed: {schedule.skipped_routines.join("; ")}.</span>}
-      </p>
+      {(skippedTasks.length > 0 || schedule.skipped_routines.length > 0) && (
+        <p className="warning">
+          <Alert />
+          {skippedTasks.length > 0 && <span>Did not fit: {skippedTasks.join(", ")}.</span>}
+          {schedule.skipped_routines.length > 0 && <span>Routines missed: {schedule.skipped_routines.join("; ")}.</span>}
+        </p>
+      )}
+      <Legend />
     </div>
   );
 }

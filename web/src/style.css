@@ -1,40 +1,74 @@
+/* The page's colours, by role. Neutrals lean a little toward olive, after the
+   bot's name and mark; the accent is the olive itself. The calendar's three
+   kinds -- task, fixed routine, flexible routine -- are told apart by hue
+   alone, so they were picked to stay apart under every common colour
+   blindness, in each mode (a time block is grey and hatched besides). */
 :root {
-  --bg: #f6f7f9;
+  color-scheme: light dark;
+  --bg: #eceee6;
   --surface: #ffffff;
-  --text: #1c1f24;
-  --muted: #646b75;
-  --border: #d9dde3;
-  --accent: #5865f2;
+  /* Headings of tables, the new row, the tracks of grouped buttons. */
+  --surface-2: #f7f8f4;
+  --text: #1b1f18;
+  --muted: #5f675a;
+  --border: #e0e4d9;
+  --border-strong: #c9cfc0;
+  --accent: #4e6e17;
   --accent-text: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--surface));
   --danger: #c93c3c;
-  --ok: #2e7d4f;
-  --row-hover: #f0f2f6;
-  --editing: #eef0ff;
-  --radius: 6px;
-  /* What the calendar draws each kind of entry in. */
-  --task: var(--accent);
-  --fixed: #b8730a;
-  --flexible: #1b8f80;
-  --block: #8a919c;
+  --warn: #8a5a00;
+  --warn-bg: #fdefc8;
+  --ok: #2f7d32;
+  --row-hover: #f6f7f2;
+  --editing: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --focus: color-mix(in srgb, var(--accent) 50%, transparent);
+  --radius: 10px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 2px rgb(27 31 24 / 6%), 0 2px 6px rgb(27 31 24 / 5%);
+  /* The header's bar, in the olive itself, and what is written on it. */
+  --bar-bg: #34480f;
+  --bar-text: #f4f7ec;
+  --bar-muted: rgb(244 247 236 / 72%);
+  /* The timer's card, darker olive. */
+  --hero-from: #3f5816;
+  --hero-to: #24330b;
+  /* What the calendar draws each kind of entry in, and how strongly an
+     entry's background is tinted with it. */
+  --task: #257de0;
+  --fixed: #f47230;
+  --flexible: #00b894;
+  --block: #8a9184;
+  --tint: 20%;
   --now: #e5484d;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1e1f22;
-    --surface: #2b2d31;
-    --text: #e3e5e8;
-    --muted: #9ba1a9;
-    --border: #3f4248;
-    --accent: #6d78f5;
+    --bg: #0f110e;
+    --surface: #1a1d18;
+    --surface-2: #222620;
+    --text: #e6e9e1;
+    --muted: #9aa292;
+    --border: #30352c;
+    --border-strong: #464c40;
+    --accent: #9bc152;
+    --accent-text: #141613;
     --danger: #f07070;
-    --ok: #5fcf8f;
-    --row-hover: #33353b;
-    --editing: #33365a;
-    --fixed: #e2a23c;
-    --flexible: #3cc4b1;
-    --block: #7c838d;
+    --warn: #f2c35b;
+    --warn-bg: #3a2f12;
+    --ok: #7fcf7f;
+    --row-hover: #232720;
+    --shadow: 0 1px 2px rgb(0 0 0 / 30%);
+    --task: #338ced;
+    --fixed: #e76624;
+    --flexible: #00a888;
+    --block: #79806f;
+    --tint: 30%;
     --now: #ff6369;
+    --bar-bg: #1e2a0c;
+    --hero-from: #2c3e0f;
+    --hero-to: #172009;
   }
 }
 
@@ -51,8 +85,47 @@ body {
   background: var(--bg);
   color: var(--text);
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.icon.filled {
+  fill: currentColor;
+  stroke: none;
+  width: 12px;
+  height: 12px;
+}
+
+.icon.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon.spin {
+    animation: none;
+  }
+}
+
+/* --- Header --- */
+
+/* The olive bar along the top. What is written on it takes its own colours,
+   the page's own inks being made for the page's light surfaces. */
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -60,13 +133,46 @@ body {
   justify-content: space-between;
   gap: 2px 12px;
   padding: 6px 12px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  background: var(--bar-bg);
+  color: var(--bar-text);
+  --muted: var(--bar-muted);
 }
 
 .bar h1 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   margin: 0;
   font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.logo {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+/* The mark on a light disc, which the olive of the bar would swallow. */
+.logo-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: #f4f7ec;
+}
+
+.logo-mark .logo {
+  width: 14px;
+  height: 14px;
+}
+
+.brand {
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--bar-muted);
 }
 
 .who {
@@ -79,7 +185,36 @@ body {
 .who-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+}
+
+#who-name {
+  color: var(--bar-text);
+  font-weight: 600;
+}
+
+/* The first letter of the user's name, in place of a picture. */
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: #c5e17a;
+  color: #1d2908;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+#logout {
+  padding: 0 4px;
+  color: var(--bar-muted);
+}
+
+#logout:hover {
+  background: rgb(255 255 255 / 12%);
+  border-color: transparent;
+  color: var(--bar-text);
 }
 
 /* What the Discord message says above the schedule, between the title and
@@ -118,12 +253,33 @@ main {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow);
   padding: 10px;
 }
 
 #login-view {
-  max-width: 480px;
-  margin: 48px auto;
+  max-width: 420px;
+  margin: 64px auto;
+  padding: 28px 28px 24px;
+  text-align: center;
+}
+
+#login-view .logo {
+  width: 52px;
+  height: 52px;
+}
+
+#login-view h2 {
+  margin: 10px 0 6px;
+  font-size: 18px;
+}
+
+#login-view p {
+  margin: 0 0 16px;
+}
+
+#login-view .button {
+  padding: 6px 18px;
 }
 
 .muted {
@@ -152,6 +308,11 @@ main {
   color: var(--danger);
 }
 
+.status.ok:not(:empty)::before {
+  content: "✓ ";
+  font-weight: 700;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -168,20 +329,35 @@ main {
 
 button,
 .button {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   font: inherit;
   color: var(--text);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 2px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 2px 9px;
   cursor: pointer;
   text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s,
+    color 0.12s;
 }
 
 button:hover,
 .button:hover {
   background: var(--row-hover);
+  border-color: color-mix(in srgb, var(--border-strong) 60%, var(--text));
+}
+
+button:focus-visible,
+.button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 button.primary,
@@ -189,22 +365,139 @@ button.primary,
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.primary:hover,
+.button.primary:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--text));
+  border-color: color-mix(in srgb, var(--accent) 86%, var(--text));
+}
+
+/* What sits beside a primary button and matters less: the accent, tinted. */
+button.soft {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+button.soft:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--surface));
+}
+
+/* An icon on its own, such as a row's actions: no frame until pointed at. */
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.ghost:hover {
+  background: var(--row-hover);
+  border-color: var(--border);
+  color: var(--text);
 }
 
 button.danger:hover {
   color: var(--danger);
-  border-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--surface));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
 }
 
 button.link {
   border: none;
   padding: 0;
+  background: none;
   color: var(--accent);
-  text-decoration: underline;
 }
 
 button.link:hover {
   background: none;
+  text-decoration: underline;
+}
+
+button:disabled,
+button:disabled:hover {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
+}
+
+button.ghost:disabled:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+/* Buttons that belong together, joined into one frame. */
+.button-group {
+  display: inline-flex;
+}
+
+.button-group button {
+  border-radius: 0;
+}
+
+.button-group button + button {
+  margin-left: -1px;
+}
+
+.button-group button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.button-group button:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.button-group button:hover {
+  position: relative;
+}
+
+.button-group button:has(.icon):not(:has(:not(.icon))) {
+  padding-inline: 5px;
+}
+
+/* One choice of several, on a track: the one chosen is raised out of it. As
+   tall as a button. */
+.segmented {
+  display: inline-flex;
+  padding: 1px;
+  gap: 1px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.segmented button {
+  padding: 1px 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.segmented button:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    0 1px 2px rgb(0 0 0 / 8%);
+}
+
+/* Something that is on or off. */
+button.toggle[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* --- Tabs --- */
@@ -216,38 +509,84 @@ button.link:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 16px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--border);
+  gap: 4px 16px;
+  margin: 2px 0 6px;
 }
 
 .tabs {
   display: flex;
   flex-shrink: 0;
   gap: 2px;
+  padding: 2px;
+  background: color-mix(in srgb, var(--muted) 12%, var(--bg));
+  border-radius: 9px;
 }
 
 .tabs button {
   border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  padding: 5px 10px;
+  border-radius: 7px;
+  padding: 3px 12px;
+  background: none;
   color: var(--muted);
+  font-weight: 500;
 }
 
 .tabs button:hover {
-  background: none;
+  background: color-mix(in srgb, var(--surface) 50%, transparent);
   color: var(--text);
 }
 
 .tabs button[aria-selected="true"] {
+  background: var(--surface);
   color: var(--text);
-  border-bottom-color: var(--accent);
   font-weight: 600;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+
+/* How many there are of each, beside its name. */
+.count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabs button[aria-selected="true"] .count {
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .empty {
   margin-top: 8px;
+}
+
+.card.lists {
+  padding-top: 0;
+}
+
+.lists .tabs-bar {
+  margin: 0 -10px 8px;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+}
+
+/* Across the card, edge to edge, rather than a card inside a card. */
+.lists .table-wrap {
+  margin-inline: -10px;
+  border-inline: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.lists #status {
+  margin-left: auto;
 }
 
 /* --- Table --- */
@@ -260,6 +599,7 @@ button.link:hover {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow);
 }
 
 table {
@@ -276,11 +616,24 @@ td {
   white-space: nowrap;
 }
 
+th:first-child,
+td:first-child {
+  padding-left: 10px;
+}
+
+th:last-child,
+td:last-child {
+  padding-right: 8px;
+}
+
 th {
-  font-size: 13px;
+  padding-block: 5px;
+  font-size: 11.5px;
   font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
   color: var(--muted);
-  background: var(--surface);
+  background: var(--surface-2);
 }
 
 th[title] {
@@ -294,14 +647,24 @@ tbody tr:hover {
 tr.editing,
 tr.editing:hover {
   background: var(--editing);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 tr.saving {
   opacity: 0.6;
 }
 
+tfoot tr.new {
+  background: var(--surface-2);
+}
+
 tfoot tr.new td {
   border-bottom: none;
+}
+
+tfoot tr.new .id {
+  color: var(--accent);
+  font-weight: 700;
 }
 
 .num {
@@ -329,9 +692,76 @@ tfoot tr.new td {
   color: var(--muted);
 }
 
-.overdue {
-  color: var(--danger);
+/* A value set apart in a cell: a priority, a deadline due or past, an item
+   referred to. Small enough to keep the row as tall as its text. */
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12.5px;
   font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge + .badge {
+  margin-left: 3px;
+}
+
+/* A priority, darker the higher it is, in the accent's one hue. */
+.prio {
+  min-width: 22px;
+  text-align: center;
+}
+
+.prio-1 {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--muted);
+}
+
+.prio-2 {
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+  color: var(--text);
+}
+
+.prio-3 {
+  background: color-mix(in srgb, var(--accent) 42%, var(--surface));
+  color: var(--text);
+}
+
+.prio-4 {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.overdue {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  color: color-mix(in srgb, var(--danger) 80%, var(--text));
+}
+
+.soon {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.ref {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.skipped {
+  background: color-mix(in srgb, var(--muted) 14%, var(--surface));
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* A routine's kind, in the colour the calendar draws it in. */
+.kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .actions {
@@ -340,13 +770,23 @@ tfoot tr.new td {
 
 /* Small enough not to make the row taller than its text. */
 .actions button {
-  padding: 0 6px;
+  padding: 2px 4px;
   font-size: 13px;
-  line-height: 20px;
+  line-height: 18px;
+  vertical-align: middle;
 }
 
 .actions button + button {
-  margin-left: 3px;
+  margin-left: 2px;
+}
+
+.actions .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.actions button.primary {
+  padding-inline: 8px;
 }
 
 /* --- Inputs --- */
@@ -355,17 +795,22 @@ input,
 select {
   font: inherit;
   color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
   padding: 1px 5px;
   width: 100%;
 }
 
+input::placeholder {
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
 input:focus,
 select:focus {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
+  border-color: var(--accent);
 }
 
 input[type="number"] {
@@ -441,6 +886,10 @@ select {
   color: var(--muted);
 }
 
+#history summary:hover {
+  color: var(--text);
+}
+
 /* One run of names that wraps, rather than a line each. */
 #history ul {
   display: flex;
@@ -453,19 +902,27 @@ select {
 }
 
 dialog {
+  padding: 18px 20px 16px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 12px;
   background: var(--surface);
   color: var(--text);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 20%);
   max-width: min(400px, calc(100vw - 32px));
 }
 
+dialog p {
+  margin: 0 0 10px;
+  font-weight: 600;
+}
+
 dialog::backdrop {
-  background: rgb(0 0 0 / 40%);
+  background: rgb(10 12 9 / 45%);
 }
 
 dialog input {
   width: auto;
+  padding: 4px 8px;
 }
 
 .dialog-actions {
@@ -491,7 +948,11 @@ dialog input {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  margin-bottom: 4px;
+  margin: -6px -8px 0;
+  padding: 5px 8px 4px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
 }
 
 .schedule-nav,
@@ -502,35 +963,23 @@ dialog input {
   gap: 6px;
 }
 
-.schedule-solve {
+.schedule-span {
   margin-left: auto;
 }
 
-.schedule-bar .calendar-legend {
+.calendar-notes .calendar-legend {
   flex-wrap: nowrap;
-  font-size: 12.5px;
+  margin-left: auto;
   white-space: nowrap;
 }
 
-.schedule-scroll {
-  margin-left: 4px;
-}
-
+/* The days shown, as the calendar's title. */
 .schedule-range {
-  margin-left: 6px;
-  font-weight: 600;
+  margin-right: 4px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
-}
-
-.schedule-span button[aria-pressed="true"] {
-  background: var(--editing);
-  border-color: var(--accent);
-}
-
-
-.schedule button:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 /* Set on a calendar much taller than the screen, which then scrolls inside
@@ -546,6 +995,7 @@ dialog input {
   grid-template-columns: 36px repeat(var(--days), minmax(0, 1fr));
 }
 
+/* As tall as HEAD_PX in Schedule.tsx, with the line under it. */
 .calendar-head {
   position: sticky;
   z-index: 2;
@@ -564,8 +1014,13 @@ dialog input {
   white-space: nowrap;
 }
 
-.calendar-head .today {
-  color: var(--accent);
+/* Today's name, in a filled pill: the colour alone would be easy to miss.
+   Its padding is inline, so the row is no taller for it. */
+.calendar-head .today .day-label {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .calendar-body {
@@ -593,11 +1048,15 @@ dialog input {
   border-left: 1px solid var(--border);
 }
 
+.calendar-day.today {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
 .calendar-line {
   position: absolute;
   left: 0;
   right: 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 /* A stretch with nothing in it on any day shown, drawn as a thin band. */
@@ -615,6 +1074,10 @@ dialog input {
   text-align: center;
 }
 
+/* Its border and padding are what Schedule.tsx counts as ENTRY_BOX_PX
+   (above and below) and ENTRY_INSET_PX (across), and its name's font is
+   NAME_PX: change them together. The surface-coloured border keeps two
+   entries that meet apart. */
 .entry {
   position: absolute;
   overflow: hidden;
@@ -622,7 +1085,7 @@ dialog input {
   border: 1px solid var(--surface);
   border-left: 3px solid var(--kind);
   border-radius: 5px;
-  background: color-mix(in srgb, var(--kind) 16%, var(--surface));
+  background: color-mix(in srgb, var(--kind) var(--tint), var(--surface));
   font-size: 12px;
   /* Tight, and the times smaller than the name: the calendar's height is
      mostly what its entries' text takes. Tighter still when the calendar is
@@ -638,7 +1101,7 @@ dialog input {
   height: 12px;
   border-left: 3px solid var(--kind);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--kind) 16%, var(--surface));
+  background: color-mix(in srgb, var(--kind) var(--tint), var(--surface));
 }
 
 .entry-task {
@@ -658,8 +1121,8 @@ dialog input {
   color: var(--muted);
   background: repeating-linear-gradient(
     135deg,
-    color-mix(in srgb, var(--block) 20%, var(--surface)) 0 6px,
-    color-mix(in srgb, var(--block) 8%, var(--surface)) 6px 12px
+    color-mix(in srgb, var(--block) 18%, var(--surface)) 0 6px,
+    color-mix(in srgb, var(--block) 7%, var(--surface)) 6px 12px
   );
 }
 
@@ -777,11 +1240,22 @@ dialog input {
   height: 8px;
   border-radius: 50%;
   background: var(--now);
+  box-shadow: 0 0 0 2px var(--surface);
 }
 
+/* What did not fit, and the legend at the end of the same line. */
 .calendar-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
   margin-top: 4px;
   font-size: 12.5px;
+}
+
+.calendar-notes .warning {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .calendar-notes p {
@@ -790,6 +1264,13 @@ dialog input {
 
 .calendar-notes .warning span + span {
   margin-left: 12px;
+}
+
+.calendar-notes .icon {
+  width: 13px;
+  height: 13px;
+  margin-right: 5px;
+  vertical-align: -2px;
 }
 
 .calendar-legend {
@@ -805,7 +1286,7 @@ dialog input {
 .calendar-legend li {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .warning {
@@ -834,8 +1315,26 @@ dialog input {
   margin-bottom: 0;
 }
 
+/* The timer, on a dark olive card of its own: the one thing on the page that
+   moves. Its colours are the page's roles, set again for that card, so what
+   is inside it -- buttons, fields -- needs no styles of its own. */
 .panel {
-  padding: 8px;
+  padding: 8px 10px;
+  border-color: transparent;
+  background: linear-gradient(165deg, var(--hero-from), var(--hero-to));
+  color: #f1f5e8;
+  --text: #f1f5e8;
+  --muted: rgb(241 245 232 / 70%);
+  --surface: rgb(255 255 255 / 9%);
+  --surface-2: rgb(255 255 255 / 7%);
+  --border: rgb(255 255 255 / 16%);
+  --border-strong: rgb(255 255 255 / 24%);
+  --row-hover: rgb(255 255 255 / 16%);
+  --accent: #c5e17a;
+  --accent-text: #1d2908;
+  --accent-soft: rgb(197 225 122 / 16%);
+  --focus: rgb(197 225 122 / 60%);
+  --danger: #ffa8a8;
 }
 
 .panel-body {
@@ -851,7 +1350,11 @@ dialog input {
 
 .panel h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .panel p {
@@ -859,17 +1362,43 @@ dialog input {
 }
 
 .panel-toggle {
-  padding: 2px 8px;
-  color: var(--muted);
+  padding: 2px 4px;
 }
 
 .panel-task {
-  margin: 6px 0 4px;
+  margin: 8px 0 8px;
+}
+
+.panel-when {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Whether the session it times is going on now or comes next. */
+.chip {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.chip.now {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--surface));
+  color: var(--accent);
 }
 
 .panel-when,
 .panel-facts {
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .panel-name {
@@ -881,11 +1410,39 @@ dialog input {
   font-weight: 400;
 }
 
+.panel-clock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 0 6px;
+}
+
+/* Start, resume or pause: round, and the one thing to press. */
+.panel .panel-run {
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.panel-run .icon.filled {
+  width: 16px;
+  height: 16px;
+}
+
+.panel-run:not(.primary) {
+  background: rgb(255 255 255 / 14%);
+  border-color: rgb(255 255 255 / 30%);
+}
+
 .panel .panel-clock {
-  margin: 4px 0;
-  font-size: 32px;
-  font-weight: 600;
+  margin: 0;
+  font-size: 38px;
+  font-weight: 650;
   line-height: 1.1;
+  letter-spacing: -0.01em;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -899,16 +1456,32 @@ dialog input {
   font-size: 24px;
 }
 
+/* How much of what it was set to the timer has counted. */
+.panel-progress {
+  height: 5px;
+  margin: 0 0 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.panel-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 0.4s;
+}
+
+.panel-progress.finished span {
+  background: var(--danger);
+}
+
 .panel-set {
   display: flex;
   align-items: center;
-  gap: 3px;
-}
-
-/* Its buttons a little narrower than elsewhere, so that the row's label
-   keeps its width and the two rows line up. */
-.panel-set button {
-  padding-inline: 6px;
+  gap: 4px;
 }
 
 .panel-set-label {
@@ -918,6 +1491,71 @@ dialog input {
   color: var(--muted);
 }
 
+/* Less, the minutes, more: one frame, the unit inside the field. */
+.stepper {
+  display: inline-flex;
+}
+
+.stepper button {
+  padding: 2px 6px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.stepper button:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.panel-set .stepper label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: -1px;
+  padding-right: 6px;
+  border: 1px solid var(--border-strong);
+  background: rgb(0 0 0 / 18%);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.panel-set .stepper label:focus-within {
+  position: relative;
+  border-color: var(--accent);
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* Three digits, MAX_MIN's, and no more: "min" beside it, and a Log button
+   after, still fit in the panel's width. */
+.panel-set input {
+  width: 36px;
+  padding: 1px 2px 1px 4px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+
+.panel-set input::-webkit-inner-spin-button,
+.panel-set input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.panel-set input:focus {
+  outline: none;
+}
+
+.panel-set > button {
+  margin-left: auto;
+}
+
 /* Minutes logged by hand, set apart from the timer. */
 .panel-log {
   margin-top: 8px;
@@ -925,34 +1563,12 @@ dialog input {
   border-top: 1px solid var(--border);
 }
 
-.panel-set label {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-/* Three digits, MAX_MIN's, and no more: "min" beside it, and a Log button
-   after, still fit in the panel's width. */
-.panel-set input {
-  width: 42px;
-  padding-inline: 4px;
-  text-align: right;
-}
-
 .panel-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  gap: 10px;
   margin-top: 6px;
-}
-
-.panel button:disabled {
-  opacity: 0.45;
-  cursor: default;
+  padding-left: 50px;
 }
 
 /* Folded away: the button that opens it and the time left, at the start of
@@ -968,6 +1584,11 @@ dialog input {
   margin-right: 6px;
   padding-right: 12px;
   border-right: 1px solid var(--border);
+}
+
+.panel-folded .panel-toggle {
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .panel-folded-time {
@@ -991,6 +1612,34 @@ dialog input {
     padding: 6px;
   }
 
+  .schedule-bar {
+    margin-inline: -6px;
+    padding-inline: 6px;
+  }
+
+  .lists .tabs-bar {
+    margin-inline: -6px;
+    padding-inline: 6px;
+  }
+
+  .lists .table-wrap {
+    margin-inline: -6px;
+  }
+
+  /* On a phone the button that recalculates says it by its icon and
+     tooltip only, which keeps it on the row of the other controls. */
+  .schedule-solve .label {
+    display: none;
+  }
+
+  .schedule-solve button {
+    padding-inline: 6px;
+  }
+
+  .brand {
+    display: none;
+  }
+
   .workspace {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -998,5 +1647,4 @@ dialog input {
   .panel-body {
     position: static;
   }
-
 }

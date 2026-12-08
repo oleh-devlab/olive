@@ -22,6 +22,11 @@ export function isPast(iso: string | null | undefined): boolean {
   return Boolean(iso) && new Date(iso as string) < new Date();
 }
 
+// Due within the next two days.
+export function isSoon(iso: string | null | undefined): boolean {
+  return Boolean(iso) && !isPast(iso) && new Date(iso as string).getTime() - Date.now() < 2 * 24 * 3600 * 1000;
+}
+
 export function localToday(): string {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");

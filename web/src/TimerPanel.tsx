@@ -2,10 +2,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { botClock, clock, dayOf, minuteOf, shortDate } from "./calendar";
+import { ChevronsLeft, ChevronsRight, Pause, Play } from "./icons";
 import {
   MAX_MIN,
   MIN_MIN,
   STEP_MIN,
+  counted,
   formatClock,
   hasCounted,
   isFinished,
@@ -152,8 +154,14 @@ export function TimerPanel({ schedule, tasks, open, onToggle, onLog, foldedInto 
     if (!foldedInto) return null;
     return createPortal(
       <span className="panel-folded" role="group" aria-label="Timer">
-        <button type="button" className="panel-toggle" title="Show the timer" aria-label="Show the timer" onClick={onToggle}>
-          »
+        <button
+          type="button"
+          className="ghost panel-toggle"
+          title="Show the timer"
+          aria-label="Show the timer"
+          onClick={onToggle}
+        >
+          <ChevronsRight />
         </button>
         {timer && (running || finished || hasCounted(timer, now)) && (
           <span className={`panel-folded-time${running ? " running" : ""}`} title={timer.name}>
@@ -167,18 +175,26 @@ export function TimerPanel({ schedule, tasks, open, onToggle, onLog, foldedInto 
 
   // In the bot's wall clock, as everywhere on the page; the date only when it is not today.
   const when = focus
-    ? `${focus.now ? "Now" : "Next"} · ${
+    ? `${
         dayOf(focus.entry.start) === botClock(now, focus.entry.start).day ? "" : `${shortDate(dayOf(focus.entry.start))} `
       }${clock(minuteOf(focus.entry.start))}–${clock(minuteOf(focus.entry.end))}`
     : "";
+  // How much of what it was set to it has counted, for the bar under the clock.
+  const done = timer ? Math.min(1, counted(timer, now) / (timer.minutes * 60_000)) : 0;
 
   return (
     <aside className="panel card" aria-label="Timer">
       <div className="panel-body">
         <div className="panel-head">
           <h2>Timer</h2>
-          <button type="button" className="panel-toggle" title="Hide the timer" aria-label="Hide the timer" onClick={onToggle}>
-            «
+          <button
+            type="button"
+            className="ghost panel-toggle"
+            title="Hide the timer"
+            aria-label="Hide the timer"
+            onClick={onToggle}
+          >
+            <ChevronsLeft />
           </button>
         </div>
 
@@ -186,8 +202,45 @@ export function TimerPanel({ schedule, tasks, open, onToggle, onLog, foldedInto 
           <p className="muted">No task is planned from now on.</p>
         ) : (
           <>
+            {/* The clock first, and the one button that runs it beside it. */}
+            <div className="panel-clock-row">
+              <p className={`panel-clock${finished ? " finished" : running ? " running" : ""}`} aria-live="off">
+                {finished ? "Time's up" : formatClock(left)}
+              </p>
+              {running ? (
+                <button
+                  type="button"
+                  className="panel-run"
+                  title="Pause"
+                  aria-label="Pause"
+                  onClick={() => setStored(pause(timer, Date.now()))}
+                >
+                  <Pause />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary panel-run"
+                  title={hasCounted(timer, now) ? "Resume" : "Start"}
+                  aria-label={hasCounted(timer, now) ? "Resume" : "Start"}
+                  disabled={finished}
+                  onClick={() => setStored(start(timer, Date.now()))}
+                >
+                  <Play />
+                </button>
+              )}
+            </div>
+            <div className={`panel-progress${finished ? " finished" : ""}`} aria-hidden="true">
+              <span style={{ width: `${done * 100}%` }} />
+            </div>
+
             <div className="panel-task">
-              {ownSession && <p className="muted panel-when">{when}</p>}
+              {ownSession && focus && (
+                <p className="muted panel-when">
+                  <span className={`chip${focus.now ? " now" : ""}`}>{focus.now ? "Now" : "Next"}</span>
+                  {when}
+                </p>
+              )}
               <p className="panel-name">
                 <span className="muted">#{timer.taskId}</span> {timer.name}
                 {timer.sessions > 1 && (
@@ -202,25 +255,12 @@ export function TimerPanel({ schedule, tasks, open, onToggle, onLog, foldedInto 
               </p>
             </div>
 
-            <p className={`panel-clock${finished ? " finished" : running ? " running" : ""}`} aria-live="off">
-              {finished ? "Time's up" : formatClock(left)}
-            </p>
-
             <MinutesField label="Length" value={timer.minutes} min={MIN_MIN} onChange={change} />
 
             <div className="panel-actions">
-              {running ? (
-                <button type="button" onClick={() => setStored(pause(timer, Date.now()))}>
-                  Pause
-                </button>
-              ) : (
-                <button type="button" className="primary" disabled={finished} onClick={() => setStored(start(timer, Date.now()))}>
-                  {hasCounted(timer, now) ? "Resume" : "Start"}
-                </button>
-              )}
               <button
                 type="button"
-                className="primary"
+                className="soft"
                 disabled={timed < 1 || logging}
                 title={`Log the time counted against #${timer.taskId}, as /task spend does`}
                 onClick={() => void logTimed()}
@@ -236,7 +276,7 @@ export function TimerPanel({ schedule, tasks, open, onToggle, onLog, foldedInto 
               <MinutesField label="To log" value={byHand} min={0} onChange={setByHand}>
                 <button
                   type="button"
-                  className="primary"
+                  className="soft"
                   disabled={byHand < 1 || logging}
                   title={`Log these minutes against #${timer.taskId}, as /task spend does`}
                   onClick={() => void logByHand()}
@@ -278,29 +318,35 @@ function MinutesField({
   return (
     <div className="panel-set" role="group" aria-label={label}>
       <span className="panel-set-label">{label}</span>
-      <button type="button" title={`${STEP_MIN} min less`} onClick={() => onChange(Math.max(min, value - STEP_MIN))}>
-        −{STEP_MIN}
-      </button>
-      <label>
-        <input
-          type="number"
-          min={min}
-          max={MAX_MIN}
-          inputMode="numeric"
-          aria-label={`${label}, minutes`}
-          value={draft ?? String(value)}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") commit();
-            if (event.key === "Escape") setDraft(null);
-          }}
-        />
-        min
-      </label>
-      <button type="button" title={`${STEP_MIN} min more`} onClick={() => onChange(Math.min(MAX_MIN, value + STEP_MIN))}>
-        +{STEP_MIN}
-      </button>
+      <span className="stepper">
+        <button type="button" title={`${STEP_MIN} min less`} onClick={() => onChange(Math.max(min, value - STEP_MIN))}>
+          −{STEP_MIN}
+        </button>
+        <label>
+          <input
+            type="number"
+            min={min}
+            max={MAX_MIN}
+            inputMode="numeric"
+            aria-label={`${label}, minutes`}
+            value={draft ?? String(value)}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={commit}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") commit();
+              if (event.key === "Escape") setDraft(null);
+            }}
+          />
+          min
+        </label>
+        <button
+          type="button"
+          title={`${STEP_MIN} min more`}
+          onClick={() => onChange(Math.min(MAX_MIN, value + STEP_MIN))}
+        >
+          +{STEP_MIN}
+        </button>
+      </span>
       {children}
     </div>
   );

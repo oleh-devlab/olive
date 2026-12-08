@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { ApiError, api } from "./api";
 import { SkipDialog, SpendDialog } from "./dialogs";
+import { LogOut, Logo, SkipForward, Stopwatch } from "./icons";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Button, Table } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
@@ -151,6 +152,7 @@ export default function App({ loginError }: { loginError?: string }) {
   const [status, setStatus] = useState<Status>({ text: "", kind: "ok" });
   const [tab, setTab] = useState(tabFromHash);
   const [completed, setCompleted] = useState<Task[]>([]);
+  const [tasksLoaded, setTasksLoaded] = useState(false);
   const [spending, setSpending] = useState<Task | null>(null);
   const [skipping, setSkipping] = useState<Routine | null>(null);
   const [tasksVersion, setTasksVersion] = useState(0);
@@ -171,6 +173,11 @@ export default function App({ loginError }: { loginError?: string }) {
     return () => observer.disconnect();
   }, [solvedFacts, plan, view.kind]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  // How many of each the tables last read, for their tabs.
+  const [routineCount, setRoutineCount] = useState<number | null>(null);
+  const [blockCount, setBlockCount] = useState<number | null>(null);
+  const onRoutinesLoaded = useCallback((data: Listing) => setRoutineCount((data.routines as unknown[]).length), []);
+  const onBlocksLoaded = useCallback((data: Listing) => setBlockCount((data.time_blocks as unknown[]).length), []);
   const [panelOpen, setPanelOpen] = useState(panelOpenAtStart);
   const [daysShown] = useState(() => daysAtStart(panelOpen));
   // Where the folded timer goes: a place in the calendar's toolbar.
@@ -188,6 +195,7 @@ export default function App({ loginError }: { loginError?: string }) {
   }, []);
 
   const onTasksLoaded = useCallback((data: Listing) => {
+    setTasksLoaded(true);
     setTasks(data.tasks as Task[]);
     setCompleted(data.completed as Task[]);
   }, []);
@@ -266,12 +274,24 @@ export default function App({ loginError }: { loginError?: string }) {
     }
   }
 
+  const counts: Record<string, number | null> = {
+    tasks: view.kind === "app" && tasksLoaded ? tasks.length : null,
+    routines: routineCount,
+    "time-blocks": blockCount,
+  };
+
   return (
     <>
       {/* What the Discord message says above the schedule goes here rather
           than above the calendar, which keeps its toolbar to its controls. */}
       <header className={`bar header-${headerLayout}`} ref={header}>
-        <h1>Schedule</h1>
+        <h1>
+          <span className="logo-mark">
+            <Logo />
+          </span>
+          <span className="brand">O.L.I.V.E.</span>
+          Schedule
+        </h1>
         {view.kind === "app" && (
           <>
             <p className="head-facts muted">
@@ -280,9 +300,19 @@ export default function App({ loginError }: { loginError?: string }) {
             </p>
             <div id="who" className="who">
               <div className="who-line">
+                <span className="avatar" aria-hidden="true">
+                  {view.me.name.trim().charAt(0).toUpperCase() || "?"}
+                </span>
                 <span id="who-name">{view.me.name}</span>
-                <button id="logout" type="button" className="link" onClick={() => void logout()}>
-                  Log out
+                <button
+                  id="logout"
+                  type="button"
+                  className="ghost"
+                  title="Log out"
+                  aria-label="Log out"
+                  onClick={() => void logout()}
+                >
+                  <LogOut />
                 </button>
               </div>
               {headerLayout !== "line" && plan && <span className="head-plan muted">{plan}</span>}
@@ -300,7 +330,9 @@ export default function App({ loginError }: { loginError?: string }) {
 
         {view.kind === "login" && (
           <section id="login-view" className="card">
-            <p>
+            <Logo />
+            <h2>Sign in to edit your schedule</h2>
+            <p className="muted">
               Edit the tasks, routines and time blocks of your schedule as tables. Sign in with the Discord account you
               use with the bot.
             </p>
@@ -337,77 +369,92 @@ export default function App({ loginError }: { loginError?: string }) {
               />
             </div>
 
-            {/* The status shares the tabs' row rather than taking one of its own. */}
-            <div className="tabs-bar">
-              <nav className="tabs" role="tablist">
-                {TABS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    data-tab={item.id}
-                    aria-selected={tab === item.id}
-                    onClick={() => setTab(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </nav>
-              <p id="status" className={`status ${status.kind}`} role="status" aria-live="polite">
-                {status.text}
-              </p>
-            </div>
-
-            <div id="tab-tasks" role="tabpanel" hidden={tab !== "tasks"}>
-              <p className="muted hint">
-                The schedule above and the one in Discord are recalculated as soon as you save. Duration is the time
-                still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot choose.
-              </p>
-              <Table
-                config={TASKS}
-                notify={notify}
-                fail={fail}
-                onLoaded={onTasksLoaded}
-                onChange={dataChanged}
-                version={tasksVersion}
-                renewOnVersion
-                actions={(task) => <Button text="⏱" title="Log time spent" onClick={() => setSpending(task)} />}
-              />
-              <details id="history">
-                <summary>
-                  Completed (<span id="history-count">{completed.length}</span>)
-                </summary>
-                <ul id="history-list">
-                  {completed.map((task) => (
-                    <li key={task.id}>
-                      #{task.id} {task.name}
-                    </li>
+            {/* The tables in one card, their tabs its heading; the status shares
+                the tabs' row rather than taking one of its own. */}
+            <section className="card lists">
+              <div className="tabs-bar">
+                <nav className="tabs" role="tablist">
+                  {TABS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      data-tab={item.id}
+                      aria-selected={tab === item.id}
+                      onClick={() => setTab(item.id)}
+                    >
+                      {item.label}
+                      {counts[item.id] !== null && <span className="count">{counts[item.id]}</span>}
+                    </button>
                   ))}
-                </ul>
-              </details>
-            </div>
+                </nav>
+                <p id="status" className={`status ${status.kind}`} role="status" aria-live="polite">
+                  {status.text}
+                </p>
+              </div>
 
-            <div id="tab-routines" role="tabpanel" hidden={tab !== "routines"}>
-              <p className="muted hint">
-                A fixed routine takes place at a set time; a flexible one goes anywhere before its deadline. Skipping
-                leaves a routine out of the schedule up to and including the date you pick.
-              </p>
-              <Table
-                config={ROUTINES}
-                notify={notify}
-                fail={fail}
-                onChange={dataChanged}
-                version={routinesVersion}
-                actions={(routine) => <Button text="⏸" title="Skip" onClick={() => setSkipping(routine)} />}
-              />
-            </div>
+              <div id="tab-tasks" role="tabpanel" hidden={tab !== "tasks"}>
+                <p className="muted hint">
+                  The schedule above and the one in Discord are recalculated as soon as you save. Duration is the time
+                  still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot choose.
+                </p>
+                <Table
+                  config={TASKS}
+                  notify={notify}
+                  fail={fail}
+                  onLoaded={onTasksLoaded}
+                  onChange={dataChanged}
+                  version={tasksVersion}
+                  renewOnVersion
+                  actions={(task) => (
+                    <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
+                  )}
+                />
+                <details id="history">
+                  <summary>
+                    Completed (<span id="history-count">{completed.length}</span>)
+                  </summary>
+                  <ul id="history-list">
+                    {completed.map((task) => (
+                      <li key={task.id}>
+                        #{task.id} {task.name}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </div>
 
-            <div id="tab-time-blocks" role="tabpanel" hidden={tab !== "time-blocks"}>
-              <p className="muted hint">
-                Time you are busy: nothing is scheduled into it. Daily and weekly blocks only use the time of day.
-              </p>
-              <Table config={TIME_BLOCKS} notify={notify} fail={fail} onChange={dataChanged} />
-            </div>
+              <div id="tab-routines" role="tabpanel" hidden={tab !== "routines"}>
+                <p className="muted hint">
+                  A fixed routine takes place at a set time; a flexible one goes anywhere before its deadline. Skipping
+                  leaves a routine out of the schedule up to and including the date you pick.
+                </p>
+                <Table
+                  config={ROUTINES}
+                  notify={notify}
+                  fail={fail}
+                  onLoaded={onRoutinesLoaded}
+                  onChange={dataChanged}
+                  version={routinesVersion}
+                  actions={(routine) => (
+                    <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping(routine)} />
+                  )}
+                />
+              </div>
+
+              <div id="tab-time-blocks" role="tabpanel" hidden={tab !== "time-blocks"}>
+                <p className="muted hint">
+                  Time you are busy: nothing is scheduled into it. Daily and weekly blocks only use the time of day.
+                </p>
+                <Table
+                  config={TIME_BLOCKS}
+                  notify={notify}
+                  fail={fail}
+                  onLoaded={onBlocksLoaded}
+                  onChange={dataChanged}
+                />
+              </div>
+            </section>
           </section>
         )}
       </main>
