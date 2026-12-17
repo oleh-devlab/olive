@@ -26,13 +26,6 @@
   --radius: 10px;
   --radius-sm: 6px;
   --shadow: 0 1px 2px rgb(27 31 24 / 6%), 0 2px 6px rgb(27 31 24 / 5%);
-  /* The header's bar, in the olive itself, and what is written on it. */
-  --bar-bg: #34480f;
-  --bar-text: #f4f7ec;
-  --bar-muted: rgb(244 247 236 / 72%);
-  /* The timer's card, darker olive. */
-  --hero-from: #3f5816;
-  --hero-to: #24330b;
   /* What the calendar draws each kind of entry in, and how strongly an
      entry's background is tinted with it. */
   --task: #257de0;
@@ -66,9 +59,6 @@
     --block: #79806f;
     --tint: 30%;
     --now: #ff6369;
-    --bar-bg: #1e2a0c;
-    --hero-from: #2c3e0f;
-    --hero-to: #172009;
   }
 }
 
@@ -124,8 +114,8 @@ body {
 
 /* --- Header --- */
 
-/* The olive bar along the top. What is written on it takes its own colours,
-   the page's own inks being made for the page's light surfaces. */
+/* The bar along the top, on the page's surface like the cards below it. Its
+   edge is a shadow rather than a border, so it is no taller for it. */
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -133,9 +123,9 @@ body {
   justify-content: space-between;
   gap: 2px 12px;
   padding: 6px 12px;
-  background: var(--bar-bg);
-  color: var(--bar-text);
-  --muted: var(--bar-muted);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .bar h1 {
@@ -154,14 +144,14 @@ body {
   flex-shrink: 0;
 }
 
-/* The mark on a light disc, which the olive of the bar would swallow. */
+/* The mark on a disc of the accent's own tint. */
 .logo-mark {
   display: inline-grid;
   place-items: center;
   width: 21px;
   height: 21px;
   border-radius: 50%;
-  background: #f4f7ec;
+  background: var(--accent-soft);
 }
 
 .logo-mark .logo {
@@ -172,7 +162,7 @@ body {
 .brand {
   font-weight: 500;
   letter-spacing: 0.04em;
-  color: var(--bar-muted);
+  color: var(--muted);
 }
 
 .who {
@@ -189,7 +179,7 @@ body {
 }
 
 #who-name {
-  color: var(--bar-text);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -200,21 +190,21 @@ body {
   width: 21px;
   height: 21px;
   border-radius: 50%;
-  background: #c5e17a;
-  color: #1d2908;
+  background: var(--accent);
+  color: var(--accent-text);
   font-size: 11.5px;
   font-weight: 700;
 }
 
 #logout {
   padding: 0 4px;
-  color: var(--bar-muted);
+  color: var(--muted);
 }
 
 #logout:hover {
-  background: rgb(255 255 255 / 12%);
+  background: var(--row-hover);
   border-color: transparent;
-  color: var(--bar-text);
+  color: var(--text);
 }
 
 /* What the Discord message says above the schedule, between the title and
@@ -1315,26 +1305,9 @@ dialog input {
   margin-bottom: 0;
 }
 
-/* The timer, on a dark olive card of its own: the one thing on the page that
-   moves. Its colours are the page's roles, set again for that card, so what
-   is inside it -- buttons, fields -- needs no styles of its own. */
+/* The timer, a card like the calendar beside it, in the page's own colours. */
 .panel {
   padding: 8px 10px;
-  border-color: transparent;
-  background: linear-gradient(165deg, var(--hero-from), var(--hero-to));
-  color: #f1f5e8;
-  --text: #f1f5e8;
-  --muted: rgb(241 245 232 / 70%);
-  --surface: rgb(255 255 255 / 9%);
-  --surface-2: rgb(255 255 255 / 7%);
-  --border: rgb(255 255 255 / 16%);
-  --border-strong: rgb(255 255 255 / 24%);
-  --row-hover: rgb(255 255 255 / 16%);
-  --accent: #c5e17a;
-  --accent-text: #1d2908;
-  --accent-soft: rgb(197 225 122 / 16%);
-  --focus: rgb(197 225 122 / 60%);
-  --danger: #ffa8a8;
 }
 
 .panel-body {
@@ -1432,11 +1405,6 @@ dialog input {
   height: 16px;
 }
 
-.panel-run:not(.primary) {
-  background: rgb(255 255 255 / 14%);
-  border-color: rgb(255 255 255 / 30%);
-}
-
 .panel .panel-clock {
   margin: 0;
   font-size: 38px;
@@ -1517,7 +1485,7 @@ dialog input {
   margin-inline: -1px;
   padding-right: 6px;
   border: 1px solid var(--border-strong);
-  background: rgb(0 0 0 / 18%);
+  background: var(--surface);
   font-size: 12px;
   color: var(--muted);
 }
