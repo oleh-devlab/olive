@@ -144,6 +144,13 @@ export const Plus = () => (
   </Icon>
 );
 
+export const Search = () => (
+  <Icon className="search-icon">
+    <circle cx="11" cy="11" r="7" />
+    <path d="m20 20-3.5-3.5" />
+  </Icon>
+);
+
 export const Alert = () => (
   <Icon>
     <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />

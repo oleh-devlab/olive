@@ -301,6 +301,32 @@ main {
   flex-shrink: 0;
 }
 
+/* While searching, a folder's heading folds nothing away. */
+.group-toggle[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* The tasks' search, beside the buttons over them. */
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 16rem;
+  min-width: 10rem;
+}
+
+.search .search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.search input {
+  width: 100%;
+  padding-left: 30px;
+}
+
 .error {
   color: var(--danger);
 }

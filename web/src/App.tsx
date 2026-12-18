@@ -11,6 +11,7 @@ import {
   Logo,
   Pencil,
   Plus,
+  Search,
   SkipForward,
   Stopwatch,
 } from "./icons";
@@ -220,6 +221,10 @@ export default function App({ loginError }: { loginError?: string }) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folded, setFolded] = useState<Folded>(new Set());
   const [folderLimits, setFolderLimits] = useState<Limits>({});
+  // What the tasks are searched for, in their names, descriptions and
+  // folders; kept while the page is open, never stored.
+  const [query, setQuery] = useState("");
+  const searching = query.trim() !== "";
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
   const solvedFacts = solved ? solveFacts(solved) : "";
@@ -542,8 +547,28 @@ export default function App({ loginError }: { loginError?: string }) {
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
                     choose.{folders.length > 0 && " Drag a task by its number onto a folder to move it there."}
                   </p>
+                  {(tasks.length > 0 || folders.length > 0) && (
+                    <label className="search">
+                      <Search />
+                      <span className="sr-only">Search tasks and folders</span>
+                      <input
+                        type="search"
+                        placeholder={folders.length > 0 ? "Search tasks and folders" : "Search tasks"}
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setQuery("");
+                        }}
+                      />
+                    </label>
+                  )}
                   {folders.length > 0 && (
-                    <button type="button" onClick={() => setFolded(anyOpen ? new Set(sections) : new Set())}>
+                    <button
+                      type="button"
+                      disabled={searching}
+                      title={searching ? "Everything found is shown while searching" : undefined}
+                      onClick={() => setFolded(anyOpen ? new Set(sections) : new Set())}
+                    >
                       {anyOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
                       {anyOpen ? "Fold all" : "Unfold all"}
                     </button>
@@ -570,6 +595,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onChange={dataChanged}
                   reload={tasksReload}
                   folding={[folded, setFolded]}
+                  query={query}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
                   )}

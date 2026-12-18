@@ -25,6 +25,7 @@ import {
   type Shown,
 } from "./columns";
 import { changesOf, clashOf, clashedColumns, draftOf, readRow, rebase, rebaseQuietly, same } from "./edits";
+import { matchesAll, searchWords } from "./search";
 import { Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
@@ -56,6 +57,9 @@ export interface TableConfig<T extends Item> {
   note?: string;
   columns: Column<T>[];
   grouping?: Grouping<T>;
+  // What a search looks in besides the item's number and its group's name;
+  // its name when not given.
+  search?: (item: T) => (string | null | undefined)[];
 }
 
 // A row being edited: what is typed into it (`draft`), over the item it was
@@ -90,6 +94,8 @@ interface Props<T extends Item> {
   // Told after the table has changed its items, which changes the schedule.
   onChange?: () => void;
   reload?: Reload;
+  // What is being searched for: only the items found are listed (see search.ts).
+  query?: string;
 }
 
 // An icon button in a row's actions: what it does is its title and label.
@@ -230,6 +236,7 @@ export function Table<T extends Item>({
   onChange,
   reload = NEVER_RELOADED,
   folding,
+  query = "",
 }: Props<T>) {
   const { columns, endpoint, listKey, noun, grouping } = config;
   const [items, setItems] = useState<T[]>([]);
@@ -610,6 +617,19 @@ export function Table<T extends Item>({
     return { group, name: groups.find((other) => other.id === group)?.name ?? grouping?.none ?? "" };
   };
 
+  const words = searchWords(query);
+  const searching = words.length > 0;
+  const isFolded = (id: number | null) => !searching && folded.has(id);
+  const matches = (item: T): boolean =>
+    matchesAll(words, [
+      ...(config.search?.(item) ?? [item.name]),
+      `#${item.id}`,
+      groups.find((group) => group.id === sectionOf(item))?.name,
+    ]);
+  // What is listed while searching: what was found, and the row being edited,
+  // which a search is no reason to drop -- though not counted as found.
+  const found = (item: T): boolean => item.id === editing?.id || matches(item);
+
   const rows = (list: T[]) =>
     list.map((item) => (editing?.id === item.id ? editorRow(editing) : viewRow(item)));
 
@@ -617,16 +637,29 @@ export function Table<T extends Item>({
   // any, which folding it is no reason to hide or to drop.
   const stillShown = (list: T[]) => list.filter((item) => item.id === editing?.id);
 
-  // A group's heading: it folds the group away, and says how many it holds.
+  // A group's heading: it folds the group away, and says how many it holds --
+  // while searching, how many of them were found. Folding waits meanwhile:
+  // what was found is shown wherever it is, and what was folded stays so.
   function groupHead(id: number | null, name: string, list: T[], group: Item | null) {
-    const open = !folded.has(id);
+    const open = !isFolded(id);
     return (
       <tr className="group-head">
         <th scope="rowgroup" colSpan={columns.length + 1}>
-          <button type="button" className="ghost group-toggle" aria-expanded={open} onClick={() => toggle(id)}>
+          <button
+            type="button"
+            className="ghost group-toggle"
+            aria-expanded={open}
+            // Not `disabled`, which would grey the folder's name out as if it
+            // were the folder that cannot be used.
+            aria-disabled={searching || undefined}
+            title={searching ? "Everything found is shown while searching" : undefined}
+            onClick={() => {
+              if (!searching) toggle(id);
+            }}
+          >
             <ChevronRight />
             {name}
-            <span className="count">{list.length}</span>
+            <span className="count">{searching ? `${list.filter(matches).length} of ${list.length}` : list.length}</span>
           </button>
           {list.length > 0 && grouping?.summary && <span className="group-summary">{grouping.summary(list)}</span>}
         </th>
@@ -640,21 +673,40 @@ export function Table<T extends Item>({
     );
   }
 
-  function bodies() {
-    if (!grouping || groups.length === 0) return <tbody>{rows(items)}</tbody>;
+  // Said in place of the rows when a search finds none.
+  const nothingFound = (
+    <tbody>
+      <tr className="group-empty">
+        <td />
+        <td className="muted" colSpan={columns.length + 1}>
+          Nothing matches “{query.trim()}”.
+        </td>
+      </tr>
+    </tbody>
+  );
 
-    const sections: { id: number | null; name: string; group: Item | null; list: T[] }[] = groups.map((group) => ({
-      id: group.id,
-      name: group.name,
-      group,
-      list: items.filter((item) => sectionOf(item) === group.id),
-    }));
+  function bodies() {
+    if (!grouping || groups.length === 0) {
+      const shown = items.filter(found);
+      return searching && items.length > 0 && shown.length === 0 ? nothingFound : <tbody>{rows(shown)}</tbody>;
+    }
+
+    const sections: { id: number | null; name: string; group: Item | null; list: T[]; found: T[] }[] = groups
+      .map((group) => {
+        const list = items.filter((item) => sectionOf(item) === group.id);
+        return { id: group.id, name: group.name, group, list, found: list.filter(found) };
+      })
+      // A group found by its name is shown, empty or not; else only one
+      // something was found in.
+      .filter((section) => !searching || section.found.length > 0 || matchesAll(words, [section.name]));
     const loose = items.filter((item) => sectionOf(item) === null);
+    const looseFound = loose.filter(found);
     // While a grouped row is dragged, none is there to drop it into even
     // with nothing in it yet.
-    if (loose.length || (dragged && sectionOf(dragged) !== null)) {
-      sections.push({ id: null, name: grouping.none, group: null, list: loose });
+    if (looseFound.length || (!searching && loose.length) || (dragged && sectionOf(dragged) !== null)) {
+      sections.push({ id: null, name: grouping.none, group: null, list: loose, found: looseFound });
     }
+    if (sections.length === 0 && items.length + groups.length > 0) return nothingFound;
 
     return sections.map((section) => {
       const accepts = dragged !== null && sectionOf(dragged) !== section.id;
@@ -694,10 +746,10 @@ export function Table<T extends Item>({
           }
         >
           {groupHead(section.id, section.name, section.list, section.group)}
-          {folded.has(section.id) ? (
+          {isFolded(section.id) ? (
             rows(stillShown(section.list))
-          ) : section.list.length ? (
-            rows(section.list)
+          ) : section.found.length ? (
+            rows(section.found)
           ) : (
             <tr className="group-empty">
               <td />

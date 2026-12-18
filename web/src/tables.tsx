@@ -64,6 +64,7 @@ export const TASKS: TableConfig<Task> = {
   empty: "No tasks yet. Add the first one in the row above.",
   note: PRIORITY_NOTE,
   grouping: FOLDERS,
+  search: (task) => [task.name, task.description],
   columns: [
     withGroupPicker(nameColumn("New task"), FOLDERS),
     numberColumn("duration", "Duration", { min: 1, title: "Minutes still left" }),
