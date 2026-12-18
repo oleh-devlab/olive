@@ -1,13 +1,13 @@
 """The schedule's tasks, routines, time blocks and folders as tables in a browser, signed in with Discord.
 
 A second front door to the same data, not a copy of it: every write goes
-through `ScheduleProvider` into the file `/task`, `/routine`, `/timeblock` and
-the agent use, and every row through the validator they use, so none of them
-can disagree about what an item is or drift apart. A folder has no command and
-so no validator: what its name may be is the provider's alone to say. The
-server runs on the bot's own event loop (see `cogs/schedule/web.py`), which is
-what makes that safe -- a provider call is a synchronous read-modify-write, and
-nothing else runs while it does.
+through `ScheduleProvider` -- `create` and `update`, which `/task`, `/routine`,
+`/timeblock` and the agent go through too -- into the same file, so what an
+item may be is the provider's alone to say, for all of them. What is here is
+HTTP: who is asking, and the answer. The server runs on the bot's own event
+loop (see `cogs/schedule/web.py`), which is what makes that safe -- a
+provider call is a synchronous read-modify-write, and nothing else runs while
+it does.
 
 An item goes out in the shape it is stored in (`schedule_provider.task_to_dict`
 and its siblings) and comes back in the same one: durations in whole minutes, a
@@ -15,9 +15,10 @@ deadline or a block's bounds as ISO timestamps, a routine's times as `HH:MM`.
 An edit comes back as the fields the user changed and the item they changed
 them over, not as the whole row: a row holds every field, and one read before
 a change made from Discord, by the agent or in another tab would put back what
-it held. The changes are laid over the item as it is stored now, and refused
-only where a field was changed on both sides. Moving a task into another
-folder is no edit of a row at all: it has an endpoint of its own.
+it held. The provider lays the changes over the item as it is stored now, and
+refuses them only where a field was changed on both sides. Moving a task into
+another folder has an endpoint of its own: it was decided on where the task
+was shown, not over a row read earlier, so there is nothing to clash with.
 
 The schedule itself is read, never written: it is the engine's last solve, the
 same one the Discord message shows, and a new solve only when the data has
@@ -26,7 +27,6 @@ changed since -- or when the reader asks for one, because time has moved on.
 
 import contextlib
 import dataclasses
-import inspect
 import json
 import logging
 import secrets
@@ -39,27 +39,33 @@ from aiohttp import web
 
 from core.web_auth import DiscordOAuth, OAuthError, SessionSigner, new_state
 from modules.schedule_engine import get_solved_schedule
-from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError, ScheduleValidationError
-from modules.schedule_models import Folder, Routine, SolvedSchedule, Task, TimeBlock, clean_text
+from modules.schedule_exceptions import (
+    ScheduleConflictError,
+    ScheduleItemNotFoundError,
+    ScheduleLimitError,
+    ScheduleValidationError,
+)
+from modules.schedule_models import SolvedSchedule
 from modules.schedule_provider import (
+    MAX_DESCRIPTION_LENGTH,
     MAX_FOLDER_NAME_LENGTH,
+    MAX_NAME_LENGTH,
     ScheduleProvider,
+    default_break_min,
+    default_max_chunk_min,
+    default_priority,
     folder_to_dict,
     max_folders_per_user,
     max_routines_per_user,
     max_tasks_per_user,
     max_timeblocks_per_user,
+    new_fields,
+    read_fields,
     routine_to_dict,
     task_to_dict,
     timeblock_to_dict,
 )
-from modules.schedule_validators import (
-    parse_depends_on,
-    validate_routine_creation_data,
-    validate_skip_routine_data,
-    validate_task_creation_data,
-    validate_timeblock_creation_data,
-)
+from modules.schedule_validators import validate_skip_routine_data
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +75,6 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static" / "schedule"
 SESSION_COOKIE = "olive_session"
 STATE_COOKIE = "olive_oauth_state"
 STATE_MAX_AGE = 600
-
-MAX_NAME_LENGTH = 100
-MAX_DESCRIPTION_LENGTH = 1000
 
 CALLBACK_PATH = "/oauth/callback"
 
@@ -112,22 +115,6 @@ def _text(row: dict, key: str) -> str | None:
     return value
 
 
-def _required_text(row: dict, key: str) -> str:
-    value = _text(row, key)
-    if not value:
-        raise ScheduleValidationError(f"'{key}' is required.")
-    return value
-
-
-def _name(row: dict, noun: str, required: bool = True) -> str:
-    name = _text(row, "name") or ""
-    if required and not name.strip():
-        raise ScheduleValidationError(f"{noun} name cannot be empty.")
-    if len(name) > MAX_NAME_LENGTH:
-        raise ScheduleValidationError(f"{noun} name is limited to {MAX_NAME_LENGTH} characters.")
-    return name
-
-
 def _whole_number(row: dict, key: str) -> int | None:
     """A field that is either absent, null, or an integer -- never a bool or a string."""
     value = row.get(key)
@@ -140,164 +127,22 @@ def _whole_number(row: dict, key: str) -> int | None:
     return value
 
 
-def _required_number(row: dict, key: str) -> int:
-    value = _whole_number(row, key)
-    if value is None:
-        raise ScheduleValidationError(f"'{key}' is required.")
-    return value
-
-
-def _number_list(row: dict, key: str) -> list[int]:
-    value = row.get(key) or []
-    if not isinstance(value, list) or any(isinstance(v, bool) or not isinstance(v, int) for v in value):
-        raise ScheduleValidationError(f"'{key}' must be a list of whole numbers.")
-    return value
-
-
-def _dependencies(row: dict, user_id: int, item_id: int | None, item_type: str) -> list[int]:
-    """
-    Read here rather than by a creation validator, which has no item of its own
-    to refuse as a dependency of itself.
-    """
-    ids = ", ".join(str(d) for d in _number_list(row, "depends_on"))
-    return parse_depends_on(ids, user_id=user_id, self_id=item_id, item_type=item_type)
-
-
-def _priority_and_break(row: dict) -> dict:
-    """
-    The validator's arguments for the fields a row may leave out. Left out, the
-    validator's own default applies; a null priority is that default too, and a
-    null break is no break.
-    """
-    optional = {}
-    if (priority := _whole_number(row, "priority")) is not None:
-        optional["priority"] = priority
-    if "break_duration" in row:
-        optional["break_duration_min"] = _whole_number(row, "break_duration") or 0
-    return optional
-
-
-def validator_defaults(validator: Callable, fields: dict[str, str]) -> dict:
-    """
-    What a row gets for each field it leaves out -- read off the validator's own
-    signature rather than from `settings` again, so the page prefills exactly
-    what the server would fill in, and the slash commands fall back on the same.
-    """
-    parameters = inspect.signature(validator).parameters
-    return {field: parameters[param].default for field, param in fields.items()}
-
-
-TASK_DEFAULTS = {
-    "priority": "priority",
-    "max_chunk_duration": "max_chunk_duration_min",
-    "break_duration": "break_duration_min",
-}
-ROUTINE_DEFAULTS = {"priority": "priority", "break_duration": "break_duration_min"}
-
-
-def task_from_json(row: object, user_id: int, item_id: int | None = None) -> Task:
-    """
-    One table row, read through the validator `/task add` and the agent use.
-
-    An edit is the same read as a creation, of the changes laid over the task
-    as stored: the whole of it is read again, which is what lets a cleared cell
-    clear a field -- something the partial `/task edit` validator cannot express.
-    """
-    row = _object(row)
-
-    description = _text(row, "description") or ""
-    if len(description) > MAX_DESCRIPTION_LENGTH:
-        raise ScheduleValidationError(f"Description is limited to {MAX_DESCRIPTION_LENGTH} characters.")
-
-    optional = _priority_and_break(row)
-    # Null is a value of its own here: a session with no cap.
-    if "max_chunk_duration" in row:
-        optional["max_chunk_duration_min"] = _whole_number(row, "max_chunk_duration")
-
-    task = validate_task_creation_data(
-        name=_name(row, "Task"),
-        duration_min=_required_number(row, "duration"),
-        description=description,
-        min_chunk_duration_min=_whole_number(row, "min_chunk_duration"),
-        deadline=_text(row, "deadline"),
-        user_id=user_id,
-        **optional,
-    )
-    task.depends_on = _dependencies(row, user_id, item_id, "task")
-    # Whether that folder exists is the provider's to say, for every caller.
-    task.folder_id = _whole_number(row, "folder_id")
-    return task
-
-
-def routine_from_json(row: object, user_id: int, item_id: int | None = None) -> Routine:
-    """
-    One routine row, read through the validator `/routine add_*` and the agent use.
-
-    A skip (`resume_after`) is not part of it: that has an endpoint of its own,
-    the way it has a command of its own, and an edit leaves it as it is.
-    """
-    row = _object(row)
-    routine = validate_routine_creation_data(
-        name=_name(row, "Routine"),
-        routine_type=_text(row, "type"),
-        repeat=_text(row, "repeat"),
-        duration_min=_required_number(row, "duration"),
-        time_str=_text(row, "time"),
-        deadline_time_str=_text(row, "deadline_time"),
-        weekdays=_number_list(row, "weekdays") or None,
-        user_id=user_id,
-        **_priority_and_break(row),
-    )
-    routine.depends_on = _dependencies(row, user_id, item_id, "routine")
-    return routine
-
-
-def folder_from_json(row: object, user_id: int, item_id: int | None = None) -> Folder:
-    """One folder row: a name, and nothing else. What a name may be is the provider's to say."""
-    return Folder(name=_object(row).get("name"))
-
-
-def timeblock_from_json(row: object, user_id: int, item_id: int | None = None) -> TimeBlock:
-    """One time block row, read through the validator `/timeblock add` and the agent use."""
-    row = _object(row)
-    optional = {"repeat": _text(row, "repeat")} if "repeat" in row else {}
-    return validate_timeblock_creation_data(
-        _required_text(row, "start"),
-        _required_text(row, "end"),
-        name=clean_text(_name(row, "Time block", required=False)),
-        weekdays=_number_list(row, "weekdays") or None,
-        **optional,
-    )
-
-
 @dataclasses.dataclass(frozen=True)
 class ItemKind:
-    """One kind of schedule item as the API sees it: how a row is read, how an item is shown, and where it is kept."""
+    """One kind of schedule item as the API serves it: under which of the provider's kinds, and shown how."""
 
     noun: str
-    from_json: Callable[..., object]
+    # The provider's name for it (`schedule_provider.KINDS`).
+    kind: str
     to_dict: Callable[[object], dict]
-    add: Callable[[int, object], int]
-    get: Callable[[int, int], object | None]
-    edit: Callable[..., bool]
-    remove: Callable[[int, int], bool]
-    # Stored fields an edit does not replace.
+    # Stored fields an edit from the page does not change: a routine's skip
+    # has an endpoint of its own, as it has a command of its own.
     kept_on_edit: tuple[str, ...] = ("id",)
-    # Fields that only mean something together, so an edit of one clashes with
-    # a change made meanwhile to another (see `conflicts`).
-    linked: tuple[tuple[str, ...], ...] = ()
     # Whether an edit says what changed and over which item, rather than
     # being a row: a row holds every field of the item, and one read before a
     # change made elsewhere would put that change back. A folder's row is its
     # name, which is all a rename changes, so it is sent whole.
     edited_by_changes: bool = True
-
-    def replaced_fields(self, item: object) -> dict:
-        return {
-            f.name: getattr(item, f.name)
-            for f in dataclasses.fields(item)
-            if f.init and f.name not in self.kept_on_edit
-        }
 
 
 def schedule_to_json(schedule: SolvedSchedule, update_seconds: float | None = None) -> dict:
@@ -341,38 +186,18 @@ def _edit(body: object) -> tuple[dict, dict]:
     return base, changes
 
 
-def conflicts(base: dict, changes: dict, stored: dict, linked: tuple[tuple[str, ...], ...] = ()) -> list[str]:
-    """
-    Where an edit changes what was changed since it was read: the user changed
-    it over something they never saw.
-
-    A field on its own, or a group of `linked` fields that only mean something
-    together -- a block's bounds and how it repeats: an end moved while the
-    start was moved elsewhere is no block either side meant, though each field
-    was changed on one side only. A group clashes when the edit changes any of
-    it to something else than it now holds and any of it was changed since,
-    and then all the fields of it either side changed are named.
-
-    Compared as they are spelt. Two spellings of one value -- a deadline with
-    its seconds and without -- count as a conflict only where both sides
-    changed that field to that same value, and saving again settles it.
-    """
-    grouped = {key for group in linked for key in group}
-    groups = [*linked, *((key,) for key in changes.keys() - grouped)]
-    clash = set()
-    for group in groups:
-        mine = {key for key in group if key in changes and changes[key] != stored.get(key)}
-        theirs = {key for key in group if base.get(key) != stored.get(key)}
-        if mine and theirs:
-            clash |= mine | theirs
-    return sorted(clash)
-
-
 @contextlib.contextmanager
 def _as_http_errors():
-    """What the validators and the provider refuse, answered with the HTTP status for it."""
+    """What the provider refuses, answered with the HTTP status for it."""
     try:
         yield
+    except ScheduleItemNotFoundError as e:
+        raise _error(web.HTTPNotFound, str(e)) from None
+    except ScheduleConflictError as e:
+        raise web.HTTPConflict(
+            text=json.dumps({"error": str(e), "item": e.item, "conflicts": e.fields}, ensure_ascii=False),
+            content_type="application/json",
+        ) from None
     except ScheduleLimitError as e:
         raise _error(web.HTTPConflict, str(e)) from None
     except (ScheduleValidationError, ValueError) as e:
@@ -422,46 +247,10 @@ class ScheduleWebApp:
 
         # Keyed by the path each kind is served under.
         self.kinds = {
-            "tasks": ItemKind(
-                "Task",
-                task_from_json,
-                task_to_dict,
-                provider.add_task,
-                provider.get_task,
-                provider.edit_task,
-                provider.remove_task,
-            ),
-            "routines": ItemKind(
-                "Routine",
-                routine_from_json,
-                routine_to_dict,
-                provider.add_routine,
-                provider.get_routine,
-                provider.edit_routine,
-                provider.remove_routine,
-                kept_on_edit=("id", "resume_after"),
-                linked=(("type", "time", "deadline_time"), ("repeat", "weekdays")),
-            ),
-            "time-blocks": ItemKind(
-                "Time block",
-                timeblock_from_json,
-                timeblock_to_dict,
-                provider.add_time_block,
-                provider.get_time_block,
-                provider.edit_time_block,
-                provider.remove_time_block,
-                linked=(("start", "end", "repeat", "weekdays"),),
-            ),
-            "folders": ItemKind(
-                "Folder",
-                folder_from_json,
-                folder_to_dict,
-                provider.add_folder,
-                provider.get_folder,
-                provider.edit_folder,
-                provider.remove_folder,
-                edited_by_changes=False,
-            ),
+            "tasks": ItemKind("Task", "task", task_to_dict),
+            "routines": ItemKind("Routine", "routine", routine_to_dict, kept_on_edit=("id", "resume_after")),
+            "time-blocks": ItemKind("Time block", "time_block", timeblock_to_dict),
+            "folders": ItemKind("Folder", "folder", folder_to_dict, edited_by_changes=False),
         }
 
     def make_app(self) -> web.Application:
@@ -694,7 +483,12 @@ class ScheduleWebApp:
                     "name_length": MAX_NAME_LENGTH,
                     "description_length": MAX_DESCRIPTION_LENGTH,
                 },
-                "defaults": validator_defaults(validate_task_creation_data, TASK_DEFAULTS),
+                # What a new task gets for a field left empty, as the provider gives it.
+                "defaults": {
+                    "priority": default_priority(),
+                    "max_chunk_duration": default_max_chunk_min(),
+                    "break_duration": default_break_min(),
+                },
             }
         )
 
@@ -704,7 +498,7 @@ class ScheduleWebApp:
             {
                 "routines": [routine_to_dict(r) for r in self.provider.list_routines(user_id)],
                 "limits": {"max_items": max_routines_per_user(), "name_length": MAX_NAME_LENGTH},
-                "defaults": validator_defaults(validate_routine_creation_data, ROUTINE_DEFAULTS),
+                "defaults": {"priority": default_priority(), "break_duration": default_break_min()},
             }
         )
 
@@ -723,75 +517,50 @@ class ScheduleWebApp:
         row = await self._json_body(request)
 
         with _as_http_errors():
-            item = kind.from_json(row, user_id)
-            kind.add(user_id, item)
+            item = self.provider.create(user_id, kind.kind, new_fields(kind.kind, row))
 
         self._changed(user_id)
         return web.json_response(kind.to_dict(item), status=201)
 
     async def update_item(self, kind: ItemKind, request: web.Request) -> web.Response:
         """
-        The changes an edit makes, laid over the item as it is stored now.
+        The changes an edit makes, which the provider lays over the item as it
+        is stored now (`ScheduleProvider.update`).
 
         A field changed since the page read the item is left as it now is,
         unless the user changed it too: then nothing is saved, and the answer
         (409) holds the item as it is now and the fields both sides changed,
-        for the page to show the user before they save again. What is saved is
-        still the whole item, read through the validator of its `add`, since
-        whether one field is valid can depend on another. All of it happens in
-        one request, on the bot's event loop: nothing else writes in between.
+        for the page to show the user before they save again. All of it
+        happens in one request, on the bot's event loop: nothing else writes
+        in between.
         """
         user_id = self._user_id(request)
         item_id = int(request.match_info["item_id"])
         body = await self._json_body(request)
 
-        current = kind.get(user_id, item_id)
+        current = self.provider.get(user_id, kind.kind, item_id)
         if current is None:
             raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
-        stored = kind.to_dict(current)
 
         with _as_http_errors():
             if kind.edited_by_changes:
                 base, changes = _edit(body)
-                # What an edit can change: what the item stores, and what a
-                # linked field it stores only sometimes -- a block's weekdays.
-                known = stored.keys() | {key for group in kind.linked for key in group}
-                if unknown := sorted(changes.keys() - known):
-                    raise ScheduleValidationError(f"{kind.noun} has no field {', '.join(map(repr, unknown))}.")
                 changes = {key: value for key, value in changes.items() if key not in kind.kept_on_edit}
-                if clash := conflicts(base, changes, stored, kind.linked):
-                    raise web.HTTPConflict(
-                        text=json.dumps(
-                            {
-                                "error": f"{kind.noun} {item_id} was changed meanwhile: {', '.join(clash)}.",
-                                "item": stored,
-                                "conflicts": clash,
-                            },
-                            ensure_ascii=False,
-                        ),
-                        content_type="application/json",
-                    )
-                if not changes:
-                    # Nothing to write: a save that changes nothing changes nothing.
-                    return web.json_response(stored)
-                row = {**stored, **changes}
             else:
-                row = body
+                base, changes = None, body
+            fields = read_fields(kind.kind, changes, current)
+            item = self.provider.update(user_id, kind.kind, item_id, fields, base)
 
-            item = kind.from_json(row, user_id, item_id)
-            found = kind.edit(user_id, item_id, **kind.replaced_fields(item))
-
-        if not found:
-            raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
-
-        self._changed(user_id)
-        return web.json_response(kind.to_dict(kind.get(user_id, item_id)))
+        # An edit that changed nothing wrote nothing, and has nothing to tell.
+        if kind.to_dict(item) != kind.to_dict(current):
+            self._changed(user_id)
+        return web.json_response(kind.to_dict(item))
 
     async def delete_item(self, kind: ItemKind, request: web.Request) -> web.Response:
         user_id = self._user_id(request)
         item_id = int(request.match_info["item_id"])
 
-        if not kind.remove(user_id, item_id):
+        if not getattr(self.provider, f"remove_{kind.kind}")(user_id, item_id):
             raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
 
         self._changed(user_id)
@@ -819,10 +588,9 @@ class ScheduleWebApp:
     async def file_task(self, request: web.Request) -> web.Response:
         """A task into a folder (`folder_id`), or out of any (null), with nothing else of it changed.
 
-        Not an edit: an edit is saved as the whole task, read through `/task
-        add`'s validator, which fills in a field the file left empty (see
-        `docs/known-issues.md`). Where a task is kept is all a drag changes, so
-        it is all this writes.
+        Not an edit of a row: it is decided on where the task is shown --
+        dropped onto a folder -- not over a row read earlier, so there is no
+        `base` to clash with, and the folder is all it changes.
         """
         user_id = self._user_id(request)
         task_id = int(request.match_info["item_id"])
@@ -832,13 +600,10 @@ class ScheduleWebApp:
             body = _object(body)
             if "folder_id" not in body:
                 raise ScheduleValidationError("'folder_id' is required: a folder's id, or null for none.")
-            found = self.provider.edit_task(user_id, task_id, folder_id=_whole_number(body, "folder_id"))
-
-        if not found:
-            raise _error(web.HTTPNotFound, f"Task {task_id} not found.")
+            task = self.provider.update_task(user_id, task_id, {"folder_id": _whole_number(body, "folder_id")})
 
         self._changed(user_id)
-        return web.json_response(task_to_dict(self.provider.get_task(user_id, task_id)))
+        return web.json_response(task_to_dict(task))
 
     async def skip_routine(self, request: web.Request) -> web.Response:
         """`/routine skip`: through a given date (`resume_after`, `DD.MM.YYYY`), for a number of `days`, or today."""

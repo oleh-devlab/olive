@@ -33,7 +33,7 @@ from modules.schedule_validators import (  # noqa: E402
     validate_timeblock_creation_data,
     validate_timeblock_update_data,
 )
-from modules.schedule_exceptions import ScheduleValidationError  # noqa: E402
+from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleValidationError  # noqa: E402
 from core.time_utils import tz  # noqa: E402
 from scripts.migrate_timeblock_repeat import migrate_block, migrate_data_dir  # noqa: E402
 
@@ -338,21 +338,23 @@ class TestProviderEditsInPlace(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8"))["time_blocks"]
 
     def test_an_unknown_id_is_reported_rather_than_written(self):
-        self.assertFalse(self.provider.edit_time_block(42, 99, name="nope"))
+        with self.assertRaises(ScheduleItemNotFoundError):
+            self.provider.update_time_block(42, 99, {"name": "nope"})
 
     def test_a_renamed_block_keeps_its_id_and_its_hours(self):
         block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True, name="gym"))
-        self.assertTrue(self.provider.edit_time_block(42, block_id, name="climbing"))
+        self.assertEqual(self.provider.update_time_block(42, block_id, {"name": "climbing"}).name, "climbing")
 
         (stored,) = self._stored()
         self.assertEqual((stored["id"], stored["name"], stored["repeat"]), (block_id, "climbing", "daily"))
-        self.assertEqual(stored["start"], START.isoformat())
+        # Given without an offset, a bound is in the bot's own timezone, and stored saying so.
+        self.assertEqual(stored["start"], START.replace(tzinfo=tz).isoformat())
 
     def test_a_block_made_weekly_stops_claiming_to_be_daily(self):
         # setattr alone would leave both fields set: only __post_init__ clears
         # `daily`, which is why the provider rebuilds the block.
         block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True))
-        self.provider.edit_time_block(42, block_id, weekdays=[1, 3], daily=False)
+        self.provider.update_time_block(42, block_id, {"weekdays": [1, 3], "daily": False})
 
         (stored,) = self._stored()
         self.assertEqual(stored["repeat"], "weekly")
@@ -363,7 +365,7 @@ class TestProviderEditsInPlace(unittest.TestCase):
 
     def test_a_block_made_daily_stops_storing_weekdays(self):
         block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, weekdays=[1, 3]))
-        self.provider.edit_time_block(42, block_id, weekdays=None, daily=True)
+        self.provider.update_time_block(42, block_id, {"weekdays": None, "daily": True})
 
         (stored,) = self._stored()
         self.assertEqual(stored["repeat"], "daily")
@@ -372,7 +374,7 @@ class TestProviderEditsInPlace(unittest.TestCase):
     def test_editing_one_block_leaves_its_neighbours_alone(self):
         first = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True, name="one"))
         second = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True, name="two"))
-        self.provider.edit_time_block(42, first, name="edited")
+        self.provider.update_time_block(42, first, {"name": "edited"})
 
         stored = self._stored()
         self.assertEqual([b["id"] for b in stored], [first, second])

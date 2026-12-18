@@ -210,7 +210,7 @@ class ScheduleAgentTools:
         if not updates:
             raise ValueError("Nothing to change: name at least one field to edit.")
 
-        self.provider.edit_time_block(self.user_id, block_id, **updates)
+        self.provider.update_time_block(self.user_id, block_id, updates)
         return f"Time block {block_id} updated successfully."
 
     @log_tool(modifies_schedule=True)
@@ -246,9 +246,9 @@ class ScheduleAgentTools:
             duration_min: The total duration of the task in minutes. Must be > 0.
             description: Optional detailed description.
             priority: Priority of the task (0 to 10). 0 means floating (scheduled anywhere), 1-10 sorts by importance (scheduled earlier).
-            max_chunk_duration_min: Length of a single work session in minutes. Default 45.
+            max_chunk_duration_min: Length of a single work session in minutes. Default 45; 0 keeps the task in one piece.
             break_duration_min: Length of the break after a session in minutes. Default 15.
-            min_chunk_duration_min: Minimum allowed shortened session in minutes. Set to 0 if not allowed.
+            min_chunk_duration_min: The shortest a session may be cut to, in minutes. Leave it out, or 0, to let the bot choose: a task longer than one session may then be cut to 15 minutes, a shorter one stays whole.
             deadline: Deadline string in format 'DD.MM.YYYY HH:MM'. Empty string if no deadline.
             depends_on: Optional. Comma-separated list of IDs of tasks this task depends on (e.g., '1, 3').
         """
@@ -263,7 +263,6 @@ class ScheduleAgentTools:
                 min_chunk_duration_min=min_chunk_duration_min,
                 deadline=deadline,
                 depends_on=depends_on,
-                user_id=self.user_id,
             )
         except ScheduleValidationError as e:
             raise ValueError(str(e))
@@ -307,9 +306,9 @@ class ScheduleAgentTools:
             duration_min: New total duration.
             description: New description.
             priority: New priority (0 to 10). 0 means floating, 1-10 sorts by importance.
-            max_chunk_duration_min: New session duration.
+            max_chunk_duration_min: New session duration in minutes (0 keeps the task in one piece).
             break_duration_min: New break duration.
-            min_chunk_duration_min: New min session duration (0 to remove).
+            min_chunk_duration_min: New shortest session in minutes (0 lets the bot choose).
             deadline: New deadline 'DD.MM.YYYY HH:MM' ('none' to remove).
             depends_on: New dependencies (comma-separated list of IDs, or 'none' to remove).
         """
@@ -324,17 +323,12 @@ class ScheduleAgentTools:
                 min_chunk_duration_min=min_chunk_duration_min,
                 deadline=deadline,
                 depends_on=depends_on,
-                user_id=self.user_id,
-                self_id=task_id,
             )
         except ScheduleValidationError as e:
             raise ValueError(str(e))
 
-        success = self.provider.edit_task(self.user_id, task_id, **updates)
-        if success:
-            return f"Task {task_id} updated successfully."
-        else:
-            raise ValueError(f"Task {task_id} not found.")
+        self.provider.update_task(self.user_id, task_id, updates)
+        return f"Task {task_id} updated successfully."
 
     @log_tool(modifies_schedule=True)
     def spend_task_time(self, task_id: int, minutes: int) -> str:
@@ -390,7 +384,6 @@ class ScheduleAgentTools:
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=self.user_id,
             )
         except ScheduleValidationError as e:
             raise ValueError(str(e))
@@ -503,14 +496,9 @@ class ScheduleAgentTools:
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=self.user_id,
-                self_id=routine_id,
             )
         except ScheduleValidationError as e:
             raise ValueError(str(e))
 
-        success = self.provider.edit_routine(self.user_id, routine_id, **updates)
-        if success:
-            return f"Routine {routine_id} updated successfully."
-        else:
-            raise ValueError(f"Routine {routine_id} not found.")
+        self.provider.update_routine(self.user_id, routine_id, updates)
+        return f"Routine {routine_id} updated successfully."

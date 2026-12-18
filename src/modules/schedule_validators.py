@@ -1,32 +1,37 @@
+"""
+What is typed into a slash command or handed to the agent, read into an item's
+fields -- and nothing more. What those fields may hold is the provider's to
+say, for every way an item is made or changed (`ScheduleProvider.create`,
+`update`); what is checked here is only what cannot be read at all.
+"""
+
 import datetime
 
 import settings
 
 from core.time_utils import tz
 from modules.schedule_exceptions import ScheduleValidationError
-from modules.schedule_models import (
-    REPEAT_DAILY,
-    REPEAT_ONCE,
-    REPEAT_WEEKLY,
-    TIMEBLOCK_REPEATS,
-    Routine,
-    Task,
-    TimeBlock,
-    clean_text,
-)
-from modules.schedule_provider import ScheduleProvider
+from modules.schedule_models import REPEAT_ONCE, Routine, Task, TimeBlock, clean_text
+from modules.schedule_provider import block_recurrence, resolve_block_bounds, validate_weekdays
 
-
-def validate_weekdays(weekdays: list[int] | None, what: str) -> list[int]:
-    """The days a weekly item recurs on. Weekly means at least one, Monday is 0."""
-    if not weekdays or not isinstance(weekdays, list):
-        raise ScheduleValidationError(f"Weekly {what} require a list of weekdays (0-6).")
-
-    for wd in weekdays:
-        if not isinstance(wd, int) or wd < 0 or wd > 6:
-            raise ScheduleValidationError("Weekdays must be integers from 0 (Monday) to 6 (Sunday).")
-
-    return weekdays
+__all__ = [
+    "block_recurrence",
+    "parse_date",
+    "parse_deadline",
+    "parse_depends_on",
+    "parse_time",
+    "parse_timeblock_bound",
+    "resolve_block_bounds",
+    "session_minutes",
+    "validate_routine_creation_data",
+    "validate_routine_update_data",
+    "validate_skip_routine_data",
+    "validate_task_creation_data",
+    "validate_task_update_data",
+    "validate_timeblock_creation_data",
+    "validate_timeblock_update_data",
+    "validate_weekdays",
+]
 
 
 def parse_date(date_str: str | None) -> datetime.date | None:
@@ -57,54 +62,23 @@ def parse_deadline(deadline_str: str | None) -> datetime.datetime | None:
     return dt.astimezone(tz) if dt.tzinfo is not None else dt.replace(tzinfo=tz)
 
 
-def parse_depends_on(
-    depends_on_str: str | None, user_id: int | None = None, self_id: int | None = None, item_type: str = "task"
-) -> list[int]:
+def parse_depends_on(depends_on_str: str | None) -> list[int]:
+    """The ids a comma-separated list names. Which of them may be depended on is the provider's to say."""
     if not depends_on_str:
         return []
     try:
-        parsed_ids = [int(x.strip()) for x in depends_on_str.split(",") if x.strip().isdigit()]
+        return [int(x.strip()) for x in depends_on_str.split(",") if x.strip().isdigit()]
     except ValueError:
         raise ScheduleValidationError("Invalid depends_on format. Use a comma-separated list of IDs (e.g. '1, 2, 5').")
 
-    if self_id is not None and self_id in parsed_ids:
-        raise ScheduleValidationError(f"An item cannot depend on itself (ID {self_id}).")
 
-    if user_id is not None:
-        provider = ScheduleProvider()
-        if item_type == "task":
-            items = provider.list_tasks(user_id)
-        else:
-            items = provider.list_routines(user_id)
-
-        valid_ids = {t.id for t in items if getattr(t, "id", None) is not None}
-
-        invalid_ids = [str(d) for d in parsed_ids if d not in valid_ids]
-        if invalid_ids:
-            raise ScheduleValidationError(f"The following dependency IDs do not exist: {', '.join(invalid_ids)}")
-
-    return parsed_ids
-
-
-def calculate_chunk_durations(
-    duration_min: int, max_chunk_min: int | None, min_chunk_min: int | None
-) -> tuple[datetime.timedelta | None, datetime.timedelta | None]:
-    max_chunk = datetime.timedelta(minutes=max_chunk_min) if max_chunk_min and max_chunk_min > 0 else None
-
-    if min_chunk_min is not None and min_chunk_min > 0:
-        min_chunk = datetime.timedelta(minutes=min_chunk_min)
-    elif min_chunk_min == 0:
-        if max_chunk_min and max_chunk_min > 0:
-            min_chunk = datetime.timedelta(minutes=min(15, max_chunk_min))
-        else:
-            min_chunk = None
-    else:
-        if max_chunk_min and max_chunk_min > 0 and duration_min > max_chunk_min:
-            min_chunk = datetime.timedelta(minutes=min(15, max_chunk_min))
-        else:
-            min_chunk = None
-
-    return max_chunk, min_chunk
+def session_minutes(minutes: int | None) -> datetime.timedelta | None:
+    """
+    A session's length as typed. None, or 0, is none: for the longest session,
+    a task kept in one piece; for the shortest, the bot's choice, worked out
+    as the task is solved (`schedule_provider.solver_task`).
+    """
+    return datetime.timedelta(minutes=minutes) if minutes else None
 
 
 def validate_task_creation_data(
@@ -117,27 +91,22 @@ def validate_task_creation_data(
     min_chunk_duration_min: int | None = None,
     deadline: str | None = None,
     depends_on: str | None = None,
-    user_id: int | None = None,
 ) -> Task:
+    # The one rule checked here: a task of no length cannot be made at all.
     if duration_min <= 0:
         raise ScheduleValidationError("Task duration must be greater than 0.")
-    if priority < 0 or priority > 10:
-        raise ScheduleValidationError("Priority must be between 0 and 10.")
-    deadline_dt = parse_deadline(deadline)
-
-    max_chunk, min_chunk = calculate_chunk_durations(duration_min, max_chunk_duration_min, min_chunk_duration_min)
 
     return Task(
         id=0,
         name=clean_text(name),
         duration=datetime.timedelta(minutes=duration_min),
         description=clean_text(description),
-        depends_on=parse_depends_on(depends_on, user_id=user_id, item_type="task"),
-        deadline=deadline_dt,
+        depends_on=parse_depends_on(depends_on),
+        deadline=parse_deadline(deadline),
         priority=priority,
-        max_chunk_duration=max_chunk,
+        max_chunk_duration=session_minutes(max_chunk_duration_min),
         break_duration=datetime.timedelta(minutes=break_duration_min),
-        min_chunk_duration=min_chunk,
+        min_chunk_duration=session_minutes(min_chunk_duration_min),
     )
 
 
@@ -165,24 +134,6 @@ def parse_timeblock_bound(time_str: str, anchor: datetime.datetime) -> datetime.
         raise ScheduleValidationError("Invalid time format. Use 'HH:MM' or 'DD.MM.YYYY HH:MM'.")
 
 
-def resolve_block_bounds(
-    start_dt: datetime.datetime, end_dt: datetime.datetime
-) -> tuple[datetime.datetime, datetime.datetime]:
-    """A block's pair of bounds, with an end before its start moved onto the next day.
-
-    Only when the two landed on the same date, which is what a bare 'HH:MM'
-    pair does. Once they are on different days the end was aimed at a day that
-    has already passed, and that is a mistake rather than a night shift.
-    """
-    if end_dt <= start_dt:
-        if start_dt.date() == end_dt.date():
-            end_dt += datetime.timedelta(days=1)
-        else:
-            raise ScheduleValidationError("End time must be after start time.")
-
-    return start_dt, end_dt
-
-
 def validate_timeblock_creation_data(
     start_time_str: str,
     end_time_str: str,
@@ -190,15 +141,9 @@ def validate_timeblock_creation_data(
     name: str = "",
     weekdays: list[int] | None = None,
 ) -> TimeBlock:
-    # Checked before the parsing below, which reports everything it cannot read
-    # as "invalid time format" -- which a bad weekday is not.
-    if repeat not in TIMEBLOCK_REPEATS:
-        raise ScheduleValidationError(f"Repeat must be one of {', '.join(TIMEBLOCK_REPEATS)}.")
-
-    if repeat == REPEAT_WEEKLY:
-        weekdays = validate_weekdays(weekdays, "time blocks")
-    elif weekdays:
-        raise ScheduleValidationError(f"Weekdays only apply to weekly time blocks, not '{repeat}' ones.")
+    # Read before the bounds, which report everything they cannot read as
+    # "invalid time format" -- which a bad weekday is not.
+    recurrence = block_recurrence(repeat, weekdays)
 
     # One clock reading for both bounds: taken twice, a pair given as bare times
     # could straddle midnight and land on two different dates.
@@ -207,13 +152,7 @@ def validate_timeblock_creation_data(
         parse_timeblock_bound(start_time_str, now), parse_timeblock_bound(end_time_str, now)
     )
 
-    return TimeBlock(
-        start=start_dt,
-        end=end_dt,
-        daily=(repeat == REPEAT_DAILY),
-        name=name,
-        weekdays=weekdays,
-    )
+    return TimeBlock(start=start_dt, end=end_dt, name=name, **recurrence)
 
 
 def validate_timeblock_update_data(
@@ -236,26 +175,8 @@ def validate_timeblock_update_data(
     if name is not None:
         updates["name"] = clean_text(name)
 
-    # Naming days is what makes a block weekly, the same way it does on the way
-    # in; stating a repeat as well still wins, so "daily" can drop the days.
-    if weekdays is not None and repeat is None:
-        repeat = REPEAT_WEEKLY
-
-    if repeat is not None:
-        if repeat not in TIMEBLOCK_REPEATS:
-            raise ScheduleValidationError(f"Repeat must be one of {', '.join(TIMEBLOCK_REPEATS)}.")
-
-        if repeat == REPEAT_WEEKLY:
-            # The days already on the block carry over, so a weekly block can be
-            # renamed or moved without restating which days it falls on.
-            days = weekdays if weekdays is not None else block.weekdays
-            updates["weekdays"] = validate_weekdays(days, "time blocks")
-        elif weekdays:
-            raise ScheduleValidationError(f"Weekdays only apply to weekly time blocks, not '{repeat}' ones.")
-        else:
-            updates["weekdays"] = None
-
-        updates["daily"] = repeat == REPEAT_DAILY
+    # Days named alone make a block weekly, and a weekly one keeps its days.
+    updates |= block_recurrence(repeat, weekdays, block)
 
     if start_time_str is not None or end_time_str is not None:
         start_dt = parse_timeblock_bound(start_time_str, block.start) if start_time_str is not None else block.start
@@ -275,45 +196,36 @@ def validate_task_update_data(
     min_chunk_duration_min: int | None = None,
     deadline: str | None = None,
     depends_on: str | None = None,
-    user_id: int | None = None,
-    self_id: int | None = None,
 ) -> dict:
+    """The fields to change, as typed; what is left out stays as it is."""
     updates = {}
 
     if name:
         updates["name"] = clean_text(name)
 
-    if duration_min is not None and duration_min > 0:
+    if duration_min is not None:
         updates["duration"] = datetime.timedelta(minutes=duration_min)
 
     if description is not None and description.strip():
         updates["description"] = clean_text(description)
 
     if priority is not None:
-        if priority < 0 or priority > 10:
-            raise ScheduleValidationError("Priority must be between 0 and 10.")
         updates["priority"] = priority
 
-    if max_chunk_duration_min is not None and max_chunk_duration_min > 0:
-        updates["max_chunk_duration"] = datetime.timedelta(minutes=max_chunk_duration_min)
+    if max_chunk_duration_min is not None:
+        updates["max_chunk_duration"] = session_minutes(max_chunk_duration_min)
 
-    if break_duration_min is not None and break_duration_min >= 0:
+    if break_duration_min is not None:
         updates["break_duration"] = datetime.timedelta(minutes=break_duration_min)
 
-    if min_chunk_duration_min is not None and min_chunk_duration_min >= 0:
-        if min_chunk_duration_min > 0:
-            updates["min_chunk_duration"] = datetime.timedelta(minutes=min_chunk_duration_min)
-        else:
-            if max_chunk_duration_min is not None and max_chunk_duration_min > 0:
-                updates["min_chunk_duration"] = datetime.timedelta(minutes=min(15, max_chunk_duration_min))
-            else:
-                updates["min_chunk_duration"] = None
+    if min_chunk_duration_min is not None:
+        updates["min_chunk_duration"] = session_minutes(min_chunk_duration_min)
 
     if deadline is not None and str(deadline).strip() != "":
         updates["deadline"] = parse_deadline(deadline)
 
     if depends_on is not None:
-        updates["depends_on"] = parse_depends_on(depends_on, user_id=user_id, self_id=self_id, item_type="task")
+        updates["depends_on"] = parse_depends_on(depends_on)
 
     return updates
 
@@ -339,46 +251,18 @@ def validate_routine_creation_data(
     priority: int = getattr(settings, "schedule_default_priority", 1),
     break_duration_min: int = getattr(settings, "schedule_default_break_min", 15),
     depends_on: str | None = None,
-    user_id: int | None = None,
 ) -> Routine:
-    if duration_min <= 0:
-        raise ScheduleValidationError("Routine duration must be greater than 0.")
-
-    if priority < 0 or priority > 10:
-        raise ScheduleValidationError("Priority must be between 0 and 10.")
-
-    if routine_type not in ("fixed", "flexible"):
-        raise ScheduleValidationError("Routine type must be 'fixed' or 'flexible'.")
-
-    if repeat not in ("daily", "weekly"):
-        raise ScheduleValidationError("Repeat must be 'daily' or 'weekly'.")
-
-    parsed_time = None
-    if routine_type == "fixed":
-        if not time_str:
-            raise ScheduleValidationError("Fixed routines require a specific time.")
-        parsed_time = parse_time(time_str)
-
-    parsed_deadline = None
-    if routine_type == "flexible":
-        if not deadline_time_str:
-            raise ScheduleValidationError("Flexible routines require a deadline time.")
-        parsed_deadline = parse_time(deadline_time_str)
-
-    if repeat == "weekly":
-        validate_weekdays(weekdays, "routines")
-
     return Routine(
         name=clean_text(name),
         type=routine_type,
         repeat=repeat,
         duration=datetime.timedelta(minutes=duration_min),
-        time=parsed_time,
-        deadline_time=parsed_deadline,
+        time=parse_time(time_str),
+        deadline_time=parse_time(deadline_time_str),
         weekdays=weekdays,
         priority=priority,
         break_duration=datetime.timedelta(minutes=break_duration_min),
-        depends_on=parse_depends_on(depends_on, user_id=user_id, item_type="routine"),
+        depends_on=parse_depends_on(depends_on),
     )
 
 
@@ -393,48 +277,30 @@ def validate_routine_update_data(
     priority: int | None = None,
     break_duration_min: int | None = None,
     depends_on: str | None = None,
-    user_id: int | None = None,
-    self_id: int | None = None,
 ) -> dict:
+    """The fields to change, as typed; what is left out stays as it is."""
     updates = {}
 
     if name:
         updates["name"] = clean_text(name)
-
     if routine_type:
-        if routine_type not in ("fixed", "flexible"):
-            raise ScheduleValidationError("Routine type must be 'fixed' or 'flexible'.")
         updates["type"] = routine_type
-
     if repeat:
-        if repeat not in ("daily", "weekly"):
-            raise ScheduleValidationError("Repeat must be 'daily' or 'weekly'.")
         updates["repeat"] = repeat
-
-    if duration_min is not None and duration_min > 0:
+    if duration_min is not None:
         updates["duration"] = datetime.timedelta(minutes=duration_min)
-
     if time_str is not None:
         updates["time"] = parse_time(time_str)
-
     if deadline_time_str is not None:
         updates["deadline_time"] = parse_time(deadline_time_str)
-
     if weekdays is not None:
-        if repeat == "weekly" or updates.get("repeat") == "weekly":
-            validate_weekdays(weekdays, "routines")
         updates["weekdays"] = weekdays
-
     if priority is not None:
-        if priority < 0 or priority > 10:
-            raise ScheduleValidationError("Priority must be between 0 and 10.")
         updates["priority"] = priority
-
-    if break_duration_min is not None and break_duration_min >= 0:
+    if break_duration_min is not None:
         updates["break_duration"] = datetime.timedelta(minutes=break_duration_min)
-
     if depends_on is not None:
-        updates["depends_on"] = parse_depends_on(depends_on, user_id=user_id, self_id=self_id, item_type="routine")
+        updates["depends_on"] = parse_depends_on(depends_on)
 
     return updates
 

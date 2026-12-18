@@ -11,6 +11,7 @@ re-exports the scheduler, so `ortools` comes with them -- and, through
 """
 
 import datetime
+import json
 import sys
 import tempfile
 import types
@@ -253,8 +254,15 @@ class TestTaskTable(WebTestCase):
         # Handed out exactly as stored, not in a shape of the page's own.
         self.assertEqual(listed, [schedule_provider.task_to_dict(stored)])
         self.assertEqual(listed[0]["max_chunk_duration"], 45)
-        # Longer than one session, so the validator picked a shortest one.
-        self.assertEqual(listed[0]["min_chunk_duration"], 15)
+        # Left to the bot: what is stored is what the user said, and the
+        # shortest session is worked out as the task is solved.
+        self.assertIsNone(listed[0]["min_chunk_duration"])
+
+    async def test_an_edit_gives_a_task_no_shortest_session_it_did_not_have(self):
+        created = await (await self.client.post("/api/tasks", json=row(duration=30))).json()
+        response = await self.edit(f"/api/tasks/{created['id']}", created, {"name": "Renamed", "duration": 120})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertIsNone((await response.json())["min_chunk_duration"])
 
     async def test_a_row_read_from_the_api_saves_back_unchanged(self):
         first = await (await self.client.post("/api/tasks", json=row(name="First"))).json()
@@ -419,7 +427,7 @@ class TestTaskTable(WebTestCase):
 
     async def test_a_field_changed_to_the_same_value_on_both_sides_is_no_conflict(self):
         created = await (await self.client.post("/api/tasks", json=row(priority=2))).json()
-        self.provider.edit_task(USER, created["id"], priority=7)
+        self.provider.update_task(USER, created["id"], {"priority": 7})
 
         response = await self.edit(f"/api/tasks/{created['id']}", created, {"priority": 7, "name": "Renamed"})
         self.assertEqual(response.status, 200, await response.text())
@@ -430,7 +438,7 @@ class TestTaskTable(WebTestCase):
         # session, which reading it through the validator would fill in.
         task = validate_task_creation_data("Write report", 30)
         task_id = self.provider.add_task(USER, task)
-        self.provider.edit_task(USER, task_id, duration=datetime.timedelta(minutes=90))
+        self.provider.update_task(USER, task_id, {"duration": datetime.timedelta(minutes=90)})
         [listed] = await self.tasks()
         revision = schedule_provider.data_revision(USER)
 
@@ -704,6 +712,35 @@ class TestRoutineTable(SignedInTestCase):
     async def routines(self) -> list[dict]:
         return await self.listing("/api/routines", "routines")
 
+    async def test_a_routine_stored_with_a_full_date_as_its_time_is_edited_in_anything_else(self):
+        created = await (await self.client.post("/api/routines", json=routine_row())).json()
+        # Written by hand or by an earlier version: nothing in the bot writes one today.
+        path = schedule_provider.get_schedule_file(USER)
+        data = json.loads(path.read_text())
+        data["routines"][0]["time"] = "2026-10-20T07:00:00+03:00"
+        path.write_text(json.dumps(data))
+        [read] = await self.routines()
+
+        response = await self.edit(f"/api/routines/{created['id']}", read, {"priority": 5})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["time"], "2026-10-20T07:00:00+03:00")
+
+        [read] = await self.routines()
+        response = await self.edit(f"/api/routines/{created['id']}", read, {"time": "08:00"})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["time"], "08:00")
+
+    async def test_a_name_stored_too_long_does_not_stop_an_edit_of_something_else(self):
+        created = await (await self.client.post("/api/routines", json=routine_row())).json()
+        path = schedule_provider.get_schedule_file(USER)
+        data = json.loads(path.read_text())
+        data["routines"][0]["name"] = "x" * 300
+        path.write_text(json.dumps(data))
+        [read] = await self.routines()
+
+        response = await self.edit(f"/api/routines/{created['id']}", read, {"priority": 5})
+        self.assertEqual(response.status, 200, await response.text())
+
     async def test_a_new_row_becomes_a_routine_listed_as_stored(self):
         response = await self.client.post("/api/routines", json=routine_row())
         self.assertEqual(response.status, 201)
@@ -779,7 +816,7 @@ class TestRoutineTable(SignedInTestCase):
     async def test_a_time_changed_while_the_routine_turned_flexible_is_a_conflict(self):
         created = await (await self.client.post("/api/routines", json=routine_row(time="07:00"))).json()
         # Made flexible from Discord: the time it had is left in the file.
-        self.provider.edit_routine(USER, created["id"], type="flexible", deadline_time=datetime.time(21, 0))
+        self.provider.update_routine(USER, created["id"], {"type": "flexible", "deadline_time": datetime.time(21, 0)})
         [now] = await self.routines()
 
         response = await self.edit(f"/api/routines/{created['id']}", created, {"time": "08:00"})
@@ -791,7 +828,7 @@ class TestRoutineTable(SignedInTestCase):
         created = await (
             await self.client.post("/api/routines", json=routine_row(repeat="weekly", weekdays=[0]))
         ).json()
-        self.provider.edit_routine(USER, created["id"], repeat="daily")
+        self.provider.update_routine(USER, created["id"], {"repeat": "daily"})
 
         response = await self.edit(f"/api/routines/{created['id']}", created, {"weekdays": [0, 2]})
         self.assertEqual(response.status, 409, await response.text())
@@ -876,11 +913,11 @@ class TestTimeBlockTable(SignedInTestCase):
         self.assertEqual(stored.weekdays, [1, 3])
         self.assertEqual(stored.end - stored.start, datetime.timedelta(hours=3))
 
-    async def test_a_bare_time_is_taken_too(self):
-        created = await (
-            await self.client.post("/api/time-blocks", json=block_row(repeat="daily", start="08:00", end="09:00"))
-        ).json()
-        self.assertEqual(created["repeat"], "daily")
+    async def test_a_bound_comes_in_the_shape_it_is_stored_in(self):
+        # A date and a time, as the page sends it; a bare time is a slash command's spelling.
+        response = await self.client.post("/api/time-blocks", json=block_row(repeat="daily", start="08:00"))
+        self.assertEqual(response.status, 400)
+        self.assertIn("'start'", (await response.json())["error"])
 
     async def test_rows_the_time_block_validator_refuses_are_refused_and_nothing_is_stored(self):
         await self.assert_all_refused(
@@ -925,7 +962,9 @@ class TestTimeBlockTable(SignedInTestCase):
     async def test_an_end_moved_while_the_start_was_moved_elsewhere_is_a_conflict(self):
         created = await (await self.client.post("/api/time-blocks", json=block_row(name="Dentist"))).json()
         # Moved from Discord to start at 15:00; the page still has 14:00-15:30.
-        self.provider.edit_time_block(USER, created["id"], start=datetime.datetime(2026, 10, 23, 15, 0, tzinfo=tz))
+        self.provider.update_time_block(
+            USER, created["id"], {"start": datetime.datetime(2026, 10, 23, 15, 0, tzinfo=tz)}
+        )
         [now] = await self.blocks()
 
         response = await self.edit(f"/api/time-blocks/{created['id']}", created, {"end": "2026-10-23T14:30"})
@@ -998,7 +1037,7 @@ class TestFolders(SignedInTestCase):
         # through the validator would have filled in.
         task = validate_task_creation_data("Write report", 30, description="from Discord", priority=3)
         task_id = self.provider.add_task(USER, task)
-        self.provider.edit_task(USER, task_id, duration=datetime.timedelta(minutes=90))
+        self.provider.update_task(USER, task_id, {"duration": datetime.timedelta(minutes=90)})
         before = self.provider.get_task(USER, task_id)
         revision = schedule_provider.data_revision(USER)
         work = await self.add_folder()

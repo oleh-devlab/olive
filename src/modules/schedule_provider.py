@@ -1,4 +1,5 @@
 import collections
+import dataclasses
 import datetime
 import json
 import logging
@@ -10,12 +11,19 @@ import settings
 
 from core.json_file import write_json
 from core.personal_channels import PersonalChannelRegistry
-from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError, ScheduleValidationError
+from core.time_utils import tz
+from modules.schedule_exceptions import (
+    ScheduleConflictError,
+    ScheduleItemNotFoundError,
+    ScheduleLimitError,
+    ScheduleValidationError,
+)
 from modules.schedule_models import (
     REPEAT_DAILY,
     REPEAT_ONCE,
     REPEAT_WEEKLY,
     SOLVER_TASK_FIELDS,
+    TIMEBLOCK_REPEATS,
     CompletedTask,
     Folder,
     Routine,
@@ -95,6 +103,26 @@ def max_folders_per_user() -> int:
 
 
 MAX_FOLDER_NAME_LENGTH = 100
+MAX_NAME_LENGTH = 100
+MAX_DESCRIPTION_LENGTH = 1000
+MAX_PRIORITY = 10
+
+# How short a session may be cut where a task is split and does not say.
+DEFAULT_SHORTEST_SESSION = datetime.timedelta(minutes=15)
+
+
+# What an item gets for a field it is made without. Asked each time, so an
+# operator's `settings.py` without the key reads as the default.
+def default_priority() -> int:
+    return getattr(settings, "schedule_default_priority", 1)
+
+
+def default_max_chunk_min() -> int:
+    return getattr(settings, "schedule_default_max_chunk_min", 45)
+
+
+def default_break_min() -> int:
+    return getattr(settings, "schedule_default_break_min", 15)
 
 
 def get_schedule_channels_file() -> Path:
@@ -328,9 +356,554 @@ def _folder_key(name: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", name).casefold() if unicodedata.category(c) != "Cf")
 
 
-def _last_folder_id(data: dict) -> int:
-    """The highest folder id the file has given out: its mark, or a folder's own id if one is above it."""
-    return max([data.get("last_folder_id") or 0, *(f.get("id") or 0 for f in data.get("folders", []))])
+# The rules an item keeps, for every way it is made or changed -- `/task`, the
+# agent, the web editor -- since each of them changes it through `create` or
+# `update` below and nothing else. A caller reads what it was given in its own
+# spelling (a slash command's `HH:MM`, the page's JSON) into the fields of the
+# item; what those fields may hold is decided here, once.
+#
+# A rule is checked where a write sets a field anew, not on what an edit
+# carries over unchanged: an item stored before a rule was -- a name longer
+# than the limit, a routine's time stored as a full date -- can still be
+# edited in everything else, and is not refused for what nobody touched.
+
+
+def _changed(fields: dict, before: dict | None, *keys: str) -> bool:
+    """Whether a write sets any of these anew -- everything, for a new item."""
+    return before is None or any(fields.get(key) != before.get(key) for key in keys)
+
+
+def item_name(name: object, noun: str, required: bool = True) -> str:
+    """A task's, routine's or time block's name as it is stored: text, cleaned, not too long."""
+    if name is None:
+        name = ""
+    if not isinstance(name, str):
+        raise ScheduleValidationError(f"{noun} name must be text.")
+    name = clean_text(name)
+    if required and not name:
+        raise ScheduleValidationError(f"{noun} name cannot be empty.")
+    if len(name) > MAX_NAME_LENGTH:
+        raise ScheduleValidationError(f"{noun} name is limited to {MAX_NAME_LENGTH} characters.")
+    return name
+
+
+def _description(text: object) -> str:
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        raise ScheduleValidationError("Description must be text.")
+    text = clean_text(text)
+    if len(text) > MAX_DESCRIPTION_LENGTH:
+        raise ScheduleValidationError(f"Description is limited to {MAX_DESCRIPTION_LENGTH} characters.")
+    return text
+
+
+def _duration(value: object, noun: str):
+    if not isinstance(value, datetime.timedelta):
+        raise ScheduleValidationError(f"{noun} duration is required.")
+    if value <= datetime.timedelta(0):
+        raise ScheduleValidationError(f"{noun} duration must be greater than 0.")
+
+
+def _priority(value: object):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_PRIORITY:
+        raise ScheduleValidationError(f"Priority must be between 0 and {MAX_PRIORITY}.")
+
+
+def _break(value: object):
+    if not isinstance(value, datetime.timedelta) or value < datetime.timedelta(0):
+        raise ScheduleValidationError("A break cannot be shorter than 0 minutes.")
+
+
+def _sessions(longest: object, shortest: object):
+    """A task's longest session -- none: kept in one piece -- and the shortest one may be cut to -- none: the bot's choice."""
+    for value, which in ((longest, "longest"), (shortest, "shortest")):
+        if value is not None and (not isinstance(value, datetime.timedelta) or value <= datetime.timedelta(0)):
+            raise ScheduleValidationError(f"The {which} session must be longer than 0 minutes.")
+    if longest is not None and shortest is not None and shortest > longest:
+        raise ScheduleValidationError("The shortest session cannot be longer than the longest.")
+
+
+def validate_weekdays(weekdays: object, what: str) -> list[int]:
+    """The days a weekly item recurs on. Weekly means at least one, Monday is 0."""
+    if not weekdays or not isinstance(weekdays, list):
+        raise ScheduleValidationError(f"Weekly {what} require a list of weekdays (0-6).")
+    for weekday in weekdays:
+        if isinstance(weekday, bool) or not isinstance(weekday, int) or not 0 <= weekday <= 6:
+            raise ScheduleValidationError("Weekdays must be integers from 0 (Monday) to 6 (Sunday).")
+    return weekdays
+
+
+def _moment(value: object, what: str) -> datetime.datetime:
+    """A date and time in the bot's own timezone; one without an offset is taken to be in it."""
+    if not isinstance(value, datetime.datetime):
+        raise ScheduleValidationError(f"{what} must be a date and time.")
+    return value.astimezone(tz) if value.tzinfo is not None else value.replace(tzinfo=tz)
+
+
+def resolve_block_bounds(
+    start_dt: datetime.datetime, end_dt: datetime.datetime
+) -> tuple[datetime.datetime, datetime.datetime]:
+    """A block's pair of bounds, with an end before its start moved onto the next day.
+
+    Only when the two are on the same date, which is what a pair of bare
+    times is -- and a repeating block's pair, whose date is only an anchor.
+    Once they are on different days the end was aimed at a day that has
+    already passed, and that is a mistake rather than a night shift.
+    """
+    if end_dt <= start_dt:
+        if start_dt.date() == end_dt.date():
+            end_dt += datetime.timedelta(days=1)
+        else:
+            raise ScheduleValidationError("End time must be after start time.")
+
+    return start_dt, end_dt
+
+
+def _dependencies(data: dict, list_key: str, ids: object, own_id: int | None) -> list[int]:
+    """What an item waits for: items of its own kind that are there, not itself, each named once."""
+    if ids is None:
+        return []
+    if not isinstance(ids, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+        raise ScheduleValidationError("Dependencies must be a list of ids.")
+    ids = list(dict.fromkeys(ids))
+    if own_id is not None and own_id in ids:
+        raise ScheduleValidationError(f"An item cannot depend on itself (ID {own_id}).")
+    known = {item.get("id") for item in data.get(list_key, [])}
+    if missing := [str(i) for i in ids if i not in known]:
+        raise ScheduleValidationError(f"The following dependency IDs do not exist: {', '.join(missing)}")
+    return ids
+
+
+def _check_folder(data: dict, folder_id: object):
+    """A task is in no folder or in one that exists -- whoever puts it there."""
+    if folder_id is None:
+        return
+    # `True == 1 == 1.0`: either would pass for folder 1, and be stored as it came.
+    if type(folder_id) is not int or not any(f.get("id") == folder_id for f in data.get("folders", [])):
+        raise ScheduleValidationError(f"Folder {folder_id} does not exist.")
+
+
+def _folder_name(data: dict, name: object, folder_id: int | None) -> str:
+    """
+    A folder's name as it is stored, refused if it breaks a rule. It is cleaned
+    before it is compared: " work " beside "Work" would be two folders no one
+    could tell apart where a task picks one.
+    """
+    if not isinstance(name, str):
+        raise ScheduleValidationError("Folder name must be text.")
+    name = clean_text(name)
+    key = _folder_key(name)
+    if not key:  # nothing, or nothing that shows
+        raise ScheduleValidationError("Folder name cannot be empty.")
+    if len(name) > MAX_FOLDER_NAME_LENGTH:
+        raise ScheduleValidationError(f"Folder name is limited to {MAX_FOLDER_NAME_LENGTH} characters.")
+    for other in data.get("folders", []):
+        if other.get("id") != folder_id and _folder_key(other.get("name") or "") == key:
+            raise ScheduleValidationError(f"There is already a folder named “{name}”.")
+    return name
+
+
+def _settle_task(data: dict, fields: dict, before: dict | None) -> dict:
+    f = dict(fields)
+    if _changed(f, before, "name"):
+        f["name"] = item_name(f["name"], "Task")
+    if _changed(f, before, "description"):
+        f["description"] = _description(f["description"])
+    if _changed(f, before, "duration"):
+        _duration(f["duration"], "Task")
+    if _changed(f, before, "priority"):
+        _priority(f["priority"])
+    if _changed(f, before, "break_duration"):
+        _break(f["break_duration"])
+    if _changed(f, before, "min_chunk_duration", "max_chunk_duration"):
+        _sessions(f["max_chunk_duration"], f["min_chunk_duration"])
+    if _changed(f, before, "deadline") and f["deadline"] is not None:
+        f["deadline"] = _moment(f["deadline"], "A deadline")
+    if _changed(f, before, "depends_on"):
+        f["depends_on"] = _dependencies(data, "tasks", f["depends_on"], f["id"])
+    if _changed(f, before, "folder_id"):
+        _check_folder(data, f["folder_id"])
+    return f
+
+
+ROUTINE_TYPES = ("fixed", "flexible")
+ROUTINE_REPEATS = ("daily", "weekly")
+
+
+def _settle_routine(data: dict, fields: dict, before: dict | None) -> dict:
+    f = dict(fields)
+    if _changed(f, before, "name"):
+        f["name"] = item_name(f["name"], "Routine")
+    if _changed(f, before, "duration"):
+        _duration(f["duration"], "Routine")
+    if _changed(f, before, "priority"):
+        _priority(f["priority"])
+    if _changed(f, before, "break_duration"):
+        _break(f["break_duration"])
+    if _changed(f, before, "type", "time", "deadline_time"):
+        # A fixed routine starts at a time and a flexible one is done by one;
+        # the other time means nothing for it, and is not kept.
+        if f["type"] not in ROUTINE_TYPES:
+            raise ScheduleValidationError("Routine type must be 'fixed' or 'flexible'.")
+        kept, dropped, missing = (
+            ("time", "deadline_time", "Fixed routines require a specific time.")
+            if f["type"] == "fixed"
+            else ("deadline_time", "time", "Flexible routines require a deadline time.")
+        )
+        # A time of day -- or one stored as a full date before, carried over as it is.
+        value = f[kept]
+        if not isinstance(value, datetime.time) and (value is None or before is None or value != before[kept]):
+            raise ScheduleValidationError(missing)
+        f[dropped] = None
+    if _changed(f, before, "repeat", "weekdays"):
+        if f["repeat"] not in ROUTINE_REPEATS:
+            raise ScheduleValidationError("Repeat must be 'daily' or 'weekly'.")
+        f["weekdays"] = validate_weekdays(f["weekdays"], "routines") if f["repeat"] == "weekly" else None
+    if _changed(f, before, "depends_on"):
+        f["depends_on"] = _dependencies(data, "routines", f["depends_on"], f["id"])
+    resume_after = f["resume_after"]
+    if (
+        _changed(f, before, "resume_after")
+        and resume_after is not None
+        and (not isinstance(resume_after, datetime.date) or isinstance(resume_after, datetime.datetime))
+    ):
+        raise ScheduleValidationError("A routine is skipped through a date.")
+    return f
+
+
+def _settle_block(data: dict, fields: dict, before: dict | None) -> dict:
+    f = dict(fields)
+    if _changed(f, before, "name"):
+        f["name"] = item_name(f["name"], "Time block", required=False)
+    if _changed(f, before, "start", "end", "daily", "weekdays"):
+        if f["start"] is None or f["end"] is None:
+            raise ScheduleValidationError("A time block needs a start and an end.")
+        f["start"], f["end"] = resolve_block_bounds(_moment(f["start"], "A start"), _moment(f["end"], "An end"))
+        # Days named make a block weekly, which is then not daily as well.
+        if f["weekdays"]:
+            f["weekdays"] = validate_weekdays(f["weekdays"], "time blocks")
+            f["daily"] = False
+        else:
+            f["weekdays"] = None
+            f["daily"] = bool(f["daily"])
+    return f
+
+
+def _settle_folder(data: dict, fields: dict, before: dict | None) -> dict:
+    return {**fields, "name": _folder_name(data, fields["name"], fields["id"])}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Kind:
+    """One kind of item the schedule file holds, and how it is kept there."""
+
+    noun: str
+    # As the limit's message names them.
+    plural: str
+    list_key: str
+    # Where the file marks the highest id it has given out of this kind.
+    mark_key: str
+    cls: Callable[..., object]
+    to_dict: Callable[[object], dict]
+    from_dict: Callable[[dict], object]
+    # The fields of a new or changed item, checked and settled -- or refused.
+    settle: Callable[[dict, dict, dict | None], dict]
+    limit: Callable[[], int]
+    # Stored fields that only mean something together (see `conflicts`).
+    linked: tuple[tuple[str, ...], ...] = ()
+    # The stored key a field is kept under, where it is not its own name.
+    stored_as: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+def _fields_of(item: object) -> dict:
+    return {f.name: getattr(item, f.name) for f in dataclasses.fields(item) if f.init}
+
+
+def _last_id(data: dict, kind: _Kind) -> int:
+    """The highest id the file has given out of a kind: its mark, or an item's own id if one is above it."""
+    items = data.get(kind.list_key, [])
+    if kind.list_key == "tasks":
+        items = items + data.get("completed_tasks", [])
+    return max([data.get(kind.mark_key) or 0, *((item.get("id") or 0) for item in items)])
+
+
+def conflicts(base: dict, mine: set[str], stored: dict, linked: tuple[tuple[str, ...], ...] = ()) -> list[str]:
+    """
+    Where an edit changes what was changed since it was read: the one editing
+    changed it over something they never saw. `base` is the item as it was
+    read and `stored` the item as it is now, both in the shape an item is
+    stored in; `mine` are the stored keys the edit sets to something else
+    than they now hold.
+
+    A field on its own, or a group of `linked` fields that only mean something
+    together -- a block's bounds and how it repeats: an end moved while the
+    start was moved elsewhere is no block either side meant, though each field
+    was changed on one side only. A group clashes when the edit changes any of
+    it to something else than it now holds and any of it was changed since,
+    and then all the fields of it either side changed are named.
+
+    Compared as they are spelt. Two spellings of one value -- a deadline with
+    its seconds and without -- count as a conflict only where both sides
+    changed that field to that same value, and saving again settles it.
+    """
+    grouped = {key for group in linked for key in group}
+    groups = [*linked, *((key,) for key in mine - grouped)]
+    clash = set()
+    for group in groups:
+        ours = mine.intersection(group)
+        theirs = {key for key in group if base.get(key) != stored.get(key)}
+        if ours and theirs:
+            clash |= ours | theirs
+    return sorted(clash)
+
+
+def solver_task(task: Task) -> Task:
+    """
+    A task as the solver is to place it. Where it leaves its shortest session
+    to the bot (none) and is longer than one session, the solver is given one:
+    without it, the solver places the task in one piece, however long.
+
+    Worked out here, as it is solved, rather than stored: what is stored is
+    what the user said, so a task made short and lengthened later -- from
+    anywhere -- is split as one made long, and one edited is never given a
+    shortest session it did not have.
+    """
+    longest = task.max_chunk_duration
+    if task.min_chunk_duration is None and longest is not None and task.duration > longest:
+        return dataclasses.replace(task, min_chunk_duration=min(DEFAULT_SHORTEST_SESSION, longest))
+    return task
+
+
+# Reading an item in the shape it is stored in -- which is the shape the web
+# editor sends -- into its fields. Strict about types, where the file's own
+# readers above are lenient: what is read here comes from outside.
+
+
+def _whole(value: object, key: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ScheduleValidationError(f"'{key}' must be a whole number.")
+    return value
+
+
+def _text(value: object, key: str) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise ScheduleValidationError(f"'{key}' must be text.")
+    return value
+
+
+def _minutes(value: object, key: str) -> datetime.timedelta | None:
+    minutes = _whole(value, key)
+    return None if minutes is None else datetime.timedelta(minutes=minutes)
+
+
+def _session(value: object, key: str) -> datetime.timedelta | None:
+    """A session's length: none, or 0, is none -- the whole task, or the bot's choice."""
+    minutes = _whole(value, key)
+    return datetime.timedelta(minutes=minutes) if minutes else None
+
+
+def _ids(value: object, key: str) -> list[int]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(isinstance(v, bool) or not isinstance(v, int) for v in value):
+        raise ScheduleValidationError(f"'{key}' must be a list of whole numbers.")
+    return value
+
+
+def _date_time(value: object, key: str) -> datetime.datetime | None:
+    if not (text := _text(value, key)):
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        raise ScheduleValidationError(f"'{key}' is not a date and time.") from None
+    return _moment(moment, f"'{key}'")
+
+
+def _clock(value: object, key: str) -> datetime.time | None:
+    if not (text := _text(value, key)):
+        return None
+    try:
+        return datetime.datetime.strptime(text, "%H:%M").time()
+    except ValueError:
+        raise ScheduleValidationError(f"'{key}' is not a time of day (HH:MM).") from None
+
+
+def _day(value: object, key: str) -> datetime.date | None:
+    if not (text := _text(value, key)):
+        return None
+    try:
+        return datetime.datetime.strptime(text, "%d.%m.%Y").date()
+    except ValueError:
+        raise ScheduleValidationError(f"'{key}' is not a date (DD.MM.YYYY).") from None
+
+
+def _as_is(value: object, key: str) -> object:
+    """Read as it came: what it may be is the rules' to say."""
+    return value
+
+
+_READERS: dict[str, dict[str, Callable[[object, str], object]]] = {
+    "task": {
+        "name": _as_is,
+        "description": _as_is,
+        "duration": _minutes,
+        "deadline": _date_time,
+        # Left empty, the default -- as it is when left out of a new task.
+        "priority": lambda value, key: default_priority() if value is None else _whole(value, key),
+        "min_chunk_duration": _session,
+        "max_chunk_duration": _session,
+        "break_duration": lambda value, key: _minutes(value, key) or datetime.timedelta(0),
+        "depends_on": _ids,
+        "folder_id": _whole,
+    },
+    "routine": {
+        "name": _as_is,
+        "type": _text,
+        "repeat": _text,
+        "duration": _minutes,
+        "time": _clock,
+        "deadline_time": _clock,
+        "weekdays": lambda value, key: _ids(value, key) or None,
+        "priority": lambda value, key: default_priority() if value is None else _whole(value, key),
+        "break_duration": lambda value, key: _minutes(value, key) or datetime.timedelta(0),
+        "depends_on": _ids,
+        "resume_after": _day,
+    },
+    "time_block": {
+        "name": _as_is,
+        "start": _date_time,
+        "end": _date_time,
+        # How it repeats is read beside its weekdays, by `block_recurrence`.
+        "repeat": _as_is,
+        "weekdays": _as_is,
+    },
+    "folder": {"name": _as_is},
+}
+
+# What a new item holds where it is made without saying.
+_NEW: dict[str, Callable[[], dict]] = {
+    "task": lambda: {
+        "name": "",
+        "duration": None,
+        "description": "",
+        "depends_on": [],
+        "deadline": None,
+        "priority": default_priority(),
+        "min_chunk_duration": None,
+        "max_chunk_duration": datetime.timedelta(minutes=default_max_chunk_min()),
+        "break_duration": datetime.timedelta(minutes=default_break_min()),
+        "folder_id": None,
+    },
+    "routine": lambda: {
+        "name": "",
+        "type": None,
+        "repeat": None,
+        "duration": None,
+        "depends_on": [],
+        "time": None,
+        "deadline_time": None,
+        "weekdays": None,
+        "priority": default_priority(),
+        "break_duration": datetime.timedelta(minutes=default_break_min()),
+        "resume_after": None,
+    },
+    "time_block": lambda: {"start": None, "end": None, "daily": False, "name": "", "weekdays": None},
+    "folder": lambda: {"name": None},
+}
+
+
+def block_recurrence(repeat: str | None, weekdays: list[int] | None, before: object | None = None) -> dict:
+    """
+    How a block repeats, said in one word and the days of a weekly one, as the
+    solver's pair of fields (`daily`, `weekdays`). What is not said is what
+    `before`, the block as it is now, holds: days named alone make a block
+    weekly, and a weekly one keeps its days when only the word is said again.
+    Nothing said, nothing changes.
+    """
+    if repeat is None and weekdays is None:
+        return {}
+    if repeat is None:
+        repeat = REPEAT_WEEKLY if weekdays is not None else (block_repeat(before) if before else REPEAT_ONCE)
+    if repeat not in TIMEBLOCK_REPEATS:
+        raise ScheduleValidationError(f"Repeat must be one of {', '.join(TIMEBLOCK_REPEATS)}.")
+    if repeat == REPEAT_WEEKLY:
+        days = weekdays if weekdays is not None else getattr(before, "weekdays", None)
+        return {"daily": False, "weekdays": validate_weekdays(days, "time blocks")}
+    if weekdays:
+        raise ScheduleValidationError(f"Weekdays only apply to weekly time blocks, not '{repeat}' ones.")
+    return {"daily": repeat == REPEAT_DAILY, "weekdays": None}
+
+
+def read_fields(kind: str, row: object, before: object | None = None) -> dict:
+    """
+    The fields an item's stored shape sets, for `create` or `update`: a whole
+    row for a new item, or the fields an edit changes over `before`, the item
+    as it is now. A field the item does not have is refused.
+    """
+    if not isinstance(row, dict):
+        raise ScheduleValidationError("Expected a JSON object.")
+    readers = _READERS[kind]
+    if unknown := sorted(row.keys() - readers.keys()):
+        raise ScheduleValidationError(f"{KINDS[kind].noun} has no field {', '.join(map(repr, unknown))}.")
+    if kind != "time_block":
+        return {key: readers[key](value, key) for key, value in row.items()}
+    fields = {key: readers[key](value, key) for key, value in row.items() if key not in ("repeat", "weekdays")}
+    weekdays = row.get("weekdays")
+    return fields | block_recurrence(
+        _text(row.get("repeat"), "repeat"), None if weekdays is None else _ids(weekdays, "weekdays"), before
+    )
+
+
+def new_fields(kind: str, row: object) -> dict:
+    """A new item's fields from its stored shape, with what it leaves out at its default."""
+    return {**_NEW[kind](), **read_fields(kind, row)}
+
+
+KINDS: dict[str, _Kind] = {
+    "task": _Kind(
+        "Task", "tasks", "tasks", "last_task_id", Task, task_to_dict, _dict_to_task, _settle_task, max_tasks_per_user
+    ),
+    "routine": _Kind(
+        "Routine",
+        "routines",
+        "routines",
+        "last_routine_id",
+        Routine,
+        routine_to_dict,
+        _dict_to_routine,
+        _settle_routine,
+        max_routines_per_user,
+        linked=(("type", "time", "deadline_time"), ("repeat", "weekdays")),
+    ),
+    "time_block": _Kind(
+        "Time block",
+        "timeblocks",
+        "time_blocks",
+        "last_time_block_id",
+        TimeBlock,
+        timeblock_to_dict,
+        _dict_to_timeblock,
+        _settle_block,
+        max_timeblocks_per_user,
+        linked=(("start", "end", "repeat", "weekdays"),),
+        stored_as={"daily": "repeat"},
+    ),
+    "folder": _Kind(
+        "Folder",
+        "folders",
+        "folders",
+        "last_folder_id",
+        Folder,
+        folder_to_dict,
+        _dict_to_folder,
+        _settle_folder,
+        max_folders_per_user,
+    ),
+}
 
 
 def _empty_schedule() -> dict:
@@ -451,61 +1024,108 @@ class ScheduleProvider:
         return self._load_data(user_id)
 
     def restore_backup(self, user_id: int, backup: dict):
-        # The folders made since the backup are gone again, but their ids were
-        # given out -- a page may still hold one -- so the mark of the ids
-        # given out is not wound back with the rest.
-        mark = max(_last_folder_id(backup), _last_folder_id(self._load_data(user_id)))
-        if mark:
-            backup = {**backup, "last_folder_id": mark}
+        # The items made since the backup are gone again, but their ids were
+        # given out -- a page, a timer or a conversation may still hold one --
+        # so the marks of the ids given out are not wound back with the rest.
+        current = self._load_data(user_id)
+        marks = {kind.mark_key: max(_last_id(backup, kind), _last_id(current, kind)) for kind in KINDS.values()}
+        backup = {**backup, **{key: mark for key, mark in marks.items() if mark}}
         self._save_data(user_id, backup)
 
-    def _validate_task(self, task: Task):
-        if task.duration <= datetime.timedelta(minutes=0):
-            raise ValueError("duration must be > 0.")
-        if task.break_duration < datetime.timedelta(minutes=0):
-            raise ValueError("break_duration must be >= 0.")
-        if task.priority < 0:
-            raise ValueError("priority must be >= 0.")
-
-        if (
-            task.min_chunk_duration is not None
-            and task.max_chunk_duration is not None
-            and (
-                task.min_chunk_duration <= datetime.timedelta(minutes=0)
-                or task.min_chunk_duration > task.max_chunk_duration
-            )
-        ):
-            raise ValueError("min_chunk_duration must be > 0 and <= max_chunk_duration.")
-
     @staticmethod
-    def _check_folder(data: dict, folder_id: int | None):
-        """A task is in no folder or in one that exists -- whoever puts it there."""
-        if folder_id is None:
-            return
-        # `True == 1 == 1.0`: either would pass for folder 1, and be stored as it came.
-        if type(folder_id) is not int or not any(f.get("id") == folder_id for f in data.get("folders", [])):
-            raise ScheduleValidationError(f"Folder {folder_id} does not exist.")
+    def _next_id(data: dict, kind: _Kind) -> int:
+        """
+        An id never given out before in this file, not even to an item gone
+        since: a page, a running timer or a number typed from memory still
+        holding it would find it naming another item, and change that one
+        without a word.
+        """
+        new_id = _last_id(data, kind) + 1
+        data[kind.mark_key] = new_id
+        return new_id
 
-    def add_task(self, user_id: int, task: Task) -> int:
-        self._validate_task(task)
+    def create(self, user_id: int, kind: str, fields: dict) -> object:
+        """
+        A new item of a kind from its fields, kept to every rule its kind
+        has (see `_settle_*`) and given an id of its own. Every way an item
+        is made goes through here.
+        """
+        what = KINDS[kind]
         data = self._load_data(user_id)
-        self._check_folder(data, task.folder_id)
+        fields = what.settle(data, {**fields, "id": None}, None)
 
         # Held here rather than by each caller: `/task add`, the agent and the
         # web editor all add through this, and the agent used to skip it.
-        max_tasks = max_tasks_per_user()
-        if len(data["tasks"]) >= max_tasks:
-            raise ScheduleLimitError(f"You have reached the maximum limit of {max_tasks} tasks.")
+        items = data.setdefault(what.list_key, [])
+        limit = what.limit()
+        if len(items) >= limit:
+            raise ScheduleLimitError(f"You have reached the maximum limit of {limit} {what.plural}.")
 
-        max_id = 0
-        for t in data["tasks"] + data["completed_tasks"]:
-            if t.get("id", 0) > max_id:
-                max_id = t["id"]
-
-        task.id = max_id + 1
-        data["tasks"].append(task_to_dict(task))
+        fields["id"] = self._next_id(data, what)
+        item = what.cls(**fields)
+        items.append(what.to_dict(item))
         self._save_data(user_id, data)
-        return task.id
+        return item
+
+    def update(self, user_id: int, kind: str, item_id: int, changes: dict, base: dict | None = None) -> object:
+        """
+        Changes fields of an item and nothing else of it: every way an item is
+        changed goes through here, so each rule is kept the same whoever
+        changes it, and what a change sets off -- a routine made fixed drops
+        its deadline -- happens the same too.
+
+        `base` is the item as the one changing it read it, in its stored shape,
+        when they read it before deciding: a field changed since and changed
+        by them as well is refused (`ScheduleConflictError`), with nothing
+        written -- they changed it over something they never saw. Without a
+        `base`, the change is laid over the item as it is now.
+
+        A change that leaves the item as it is writes nothing.
+        """
+        what = KINDS[kind]
+        data = self._load_data(user_id)
+        items = data.get(what.list_key, [])
+        index = next((i for i, stored in enumerate(items) if stored.get("id") == item_id), None)
+        if index is None:
+            raise ScheduleItemNotFoundError(f"{what.noun} {item_id} not found.")
+
+        current = what.from_dict(items[index])
+        before = _fields_of(current)
+        if unknown := sorted(changes.keys() - (before.keys() - {"id"})):
+            raise ScheduleValidationError(f"{what.noun} has no field {', '.join(map(repr, unknown))} to change.")
+
+        stored = what.to_dict(current)
+        # Judged on what was asked, before the rules settle it: a time given
+        # to a routine made flexible meanwhile is dropped by them, and would
+        # be dropped without a word.
+        if base is not None:
+            mine = {what.stored_as.get(key, key) for key, value in changes.items() if value != before[key]}
+            if clash := conflicts(base, mine, stored, what.linked):
+                raise ScheduleConflictError(
+                    f"{what.noun} {item_id} was changed meanwhile: {', '.join(clash)}.", stored, clash
+                )
+
+        item = what.cls(**what.settle(data, {**before, **changes}, before))
+        edited = what.to_dict(item)
+        if edited != stored:
+            items[index] = edited
+            self._save_data(user_id, data)
+        return item
+
+    def get(self, user_id: int, kind: str, item_id: int) -> object | None:
+        if kind == "time_block":
+            return self.get_time_block(user_id, item_id)
+        what = KINDS[kind]
+        for stored in self._load_data(user_id).get(what.list_key, []):
+            if stored.get("id") == item_id:
+                return what.from_dict(stored)
+        return None
+
+    def add_task(self, user_id: int, task: Task) -> int:
+        return self.create(user_id, "task", _fields_of(task)).id
+
+    def update_task(self, user_id: int, task_id: int, changes: dict, base: dict | None = None) -> Task:
+        return self.update(user_id, "task", task_id, changes, base)
 
     def remove_task(self, user_id: int, task_id: int) -> bool:
         data = self._load_data(user_id)
@@ -579,65 +1199,11 @@ class ScheduleProvider:
         self._save_data(user_id, data)
         return is_completed, remaining
 
-    def edit_task(self, user_id: int, task_id: int, **kwargs) -> bool:
-        task = self.get_task(user_id, task_id)
-        if not task:
-            return False
-
-        for k, v in kwargs.items():
-            if hasattr(task, k):
-                setattr(task, k, v)
-
-        self._validate_task(task)
-
-        data = self._load_data(user_id)
-        self._check_folder(data, task.folder_id)
-        for i, t in enumerate(data["tasks"]):
-            if t.get("id") == task_id:
-                data["tasks"][i] = task_to_dict(task)
-                break
-
-        self._save_data(user_id, data)
-        return True
-
-    @staticmethod
-    def _folder_name(data: dict, name: object, folder_id: int | None) -> str:
-        """
-        A folder's name as it is stored, refused if it breaks a rule -- every
-        rule a name keeps is here, so that every way of naming a folder keeps
-        them. It is cleaned before it is compared: " work " beside "Work"
-        would be two folders no one could tell apart where a task picks one.
-        """
-        if not isinstance(name, str):
-            raise ScheduleValidationError("Folder name must be text.")
-        name = clean_text(name)
-        key = _folder_key(name)
-        if not key:  # nothing, or nothing that shows
-            raise ScheduleValidationError("Folder name cannot be empty.")
-        if len(name) > MAX_FOLDER_NAME_LENGTH:
-            raise ScheduleValidationError(f"Folder name is limited to {MAX_FOLDER_NAME_LENGTH} characters.")
-        for other in data.get("folders", []):
-            if other.get("id") != folder_id and _folder_key(other.get("name") or "") == key:
-                raise ScheduleValidationError(f"There is already a folder named “{name}”.")
-        return name
-
     def add_folder(self, user_id: int, folder: Folder) -> int:
-        data = self._load_data(user_id)
-        folders = data.setdefault("folders", [])
+        return self.create(user_id, "folder", {"name": folder.name}).id
 
-        max_folders = max_folders_per_user()
-        if len(folders) >= max_folders:
-            raise ScheduleLimitError(f"You have reached the maximum limit of {max_folders} folders.")
-
-        folder.name = self._folder_name(data, folder.name, None)
-        # An id is never given out twice, not even once its folder is gone: a
-        # page, a half-typed row or a second tab still holding it would find
-        # it naming some other folder, and file a task there without a word.
-        folder.id = _last_folder_id(data) + 1
-        data["last_folder_id"] = folder.id
-        folders.append(folder_to_dict(folder))
-        self._save_data(user_id, data)
-        return folder.id
+    def update_folder(self, user_id: int, folder_id: int, changes: dict, base: dict | None = None) -> Folder:
+        return self.update(user_id, "folder", folder_id, changes, base)
 
     def list_folders(self, user_id: int) -> list[Folder]:
         data = self._load_data(user_id)
@@ -648,21 +1214,6 @@ class ScheduleProvider:
             if folder.id == folder_id:
                 return folder
         return None
-
-    def edit_folder(self, user_id: int, folder_id: int, **kwargs) -> bool:
-        folder = self.get_folder(user_id, folder_id)
-        if not folder:
-            return False
-
-        data = self._load_data(user_id)
-        folder.name = self._folder_name(data, kwargs.get("name", folder.name), folder.id)
-        for i, f in enumerate(data["folders"]):
-            if f.get("id") == folder_id:
-                data["folders"][i] = folder_to_dict(folder)
-                break
-
-        self._save_data(user_id, data)
-        return True
 
     def remove_folder(self, user_id: int, folder_id: int) -> bool:
         """Its tasks stay, in no folder -- completed ones too, so none points at a folder that is gone."""
@@ -680,29 +1231,20 @@ class ScheduleProvider:
         return True
 
     def add_time_block(self, user_id: int, block: TimeBlock) -> int:
-        data = self._load_data(user_id)
+        return self.create(user_id, "time_block", _fields_of(block)).id
 
-        max_blocks = max_timeblocks_per_user()
-        if len(data.get("time_blocks", [])) >= max_blocks:
-            raise ScheduleLimitError(f"You have reached the maximum limit of {max_blocks} timeblocks.")
-        if block.id is None:
-            max_id = max((b.get("id", 0) or 0 for b in data.get("time_blocks", [])), default=0)
-            block.id = max_id + 1
-        data.setdefault("time_blocks", []).append(timeblock_to_dict(block))
-        self._save_data(user_id, data)
-        return block.id
+    def update_time_block(self, user_id: int, block_id: int, changes: dict, base: dict | None = None) -> TimeBlock:
+        return self.update(user_id, "time_block", block_id, changes, base)
 
     def list_time_blocks(self, user_id: int) -> list[TimeBlock]:
         data = self._load_data(user_id)
         blocks = data.get("time_blocks", [])
 
-        # Auto-assign IDs for legacy timeblocks
+        # A block stored before blocks had ids is given one.
         changed = False
-        max_id = max((b.get("id", 0) or 0 for b in blocks), default=0)
         for b in blocks:
             if not b.get("id"):
-                max_id += 1
-                b["id"] = max_id
+                b["id"] = self._next_id(data, KINDS["time_block"])
                 changed = True
 
         if changed:
@@ -718,34 +1260,6 @@ class ScheduleProvider:
                 return block
         return None
 
-    def edit_time_block(self, user_id: int, block_id: int, **kwargs) -> bool:
-        block = self.get_time_block(user_id, block_id)
-        if not block:
-            return False
-
-        # Rebuilt rather than setattr'd, the way edit_task and edit_routine do:
-        # `daily` and `weekdays` are two fields stating one recurrence, and only
-        # __post_init__ keeps them from contradicting each other.
-        fields = {
-            "id": block.id,
-            "start": block.start,
-            "end": block.end,
-            "daily": block.daily,
-            "name": block.name,
-            "weekdays": block.weekdays,
-        }
-        fields.update({k: v for k, v in kwargs.items() if k in fields})
-        edited = TimeBlock(**fields)
-
-        data = self._load_data(user_id)
-        for i, b in enumerate(data.get("time_blocks", [])):
-            if b.get("id") == block_id:
-                data["time_blocks"][i] = timeblock_to_dict(edited)
-                break
-
-        self._save_data(user_id, data)
-        return True
-
     def remove_time_block(self, user_id: int, block_id: int) -> bool:
         data = self._load_data(user_id)
         blocks = data.get("time_blocks", [])
@@ -760,20 +1274,10 @@ class ScheduleProvider:
         return False
 
     def add_routine(self, user_id: int, routine: Routine) -> int:
-        data = self._load_data(user_id)
+        return self.create(user_id, "routine", _fields_of(routine)).id
 
-        max_routines = max_routines_per_user()
-        if len(data.get("routines", [])) >= max_routines:
-            raise ScheduleLimitError(f"You have reached the maximum limit of {max_routines} routines.")
-
-        new_id = 1
-        if data.get("routines"):
-            new_id = max(r.get("id", 0) for r in data["routines"]) + 1
-
-        routine.id = new_id
-        data.setdefault("routines", []).append(routine_to_dict(routine))
-        self._save_data(user_id, data)
-        return new_id
+    def update_routine(self, user_id: int, routine_id: int, changes: dict, base: dict | None = None) -> Routine:
+        return self.update(user_id, "routine", routine_id, changes, base)
 
     def list_routines(self, user_id: int) -> list[Routine]:
         data = self._load_data(user_id)
@@ -801,29 +1305,10 @@ class ScheduleProvider:
                 return _dict_to_routine(r)
         return None
 
-    def edit_routine(self, user_id: int, routine_id: int, **kwargs) -> bool:
-        routine = self.get_routine(user_id, routine_id)
-        if not routine:
-            return False
-
-        for k, v in kwargs.items():
-            if hasattr(routine, k):
-                setattr(routine, k, v)
-
-        data = self._load_data(user_id)
-        for i, r in enumerate(data.get("routines", [])):
-            if r.get("id") == routine_id:
-                data["routines"][i] = routine_to_dict(routine)
-                break
-
-        self._save_data(user_id, data)
-        return True
-
     def skip_routine(self, user_id: int, routine_id: int, resume_after_date: datetime.date) -> bool:
-        data = self._load_data(user_id)
-        for r_dict in data["routines"]:
-            if r_dict.get("id") == routine_id:
-                r_dict["resume_after"] = _serialize_date(resume_after_date)
-                self._save_data(user_id, data)
-                return True
-        return False
+        """Not planned up to and including `resume_after_date`. False when there is no such routine."""
+        try:
+            self.update_routine(user_id, routine_id, {"resume_after": resume_after_date})
+        except ScheduleItemNotFoundError:
+            return False
+        return True

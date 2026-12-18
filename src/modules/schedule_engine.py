@@ -12,7 +12,7 @@ import settings
 from core.time_utils import tz
 from modules.automatic_timetable_py.src.scheduler import Scheduler
 from modules.schedule_models import ScheduleItem, SolvedSchedule
-from modules.schedule_provider import ScheduleProvider, data_revision, on_data_change
+from modules.schedule_provider import ScheduleProvider, data_revision, on_data_change, solver_task
 from modules import schedule_stats
 
 _solver_lock = asyncio.Lock()
@@ -109,7 +109,7 @@ def _load_scheduler(client_ID: int, provider: ScheduleProvider, planning_days: i
     )
 
     for task in tasks:
-        scheduler.add_task(task)
+        scheduler.add_task(solver_task(task))
     for time_block in provider.list_time_blocks(client_ID):
         scheduler.add_time_block(time_block)
     for routine in routines:

@@ -7,7 +7,7 @@ from disnake.ext import commands
 from core import cache, utils
 from core.personal_channels import ChannelSetupError, create_channel_pair
 from modules import schd_item_formatters
-from modules.schedule_exceptions import ScheduleValidationError
+from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleValidationError
 from modules.schedule_models import REPEAT_ONCE, REPEAT_WEEKLY, TIMEBLOCK_REPEATS
 from modules.schedule_provider import ScheduleProvider
 from modules.schedule_validators import (
@@ -76,7 +76,6 @@ class AutoSchedule(commands.Cog):
                 min_chunk_duration_min=min_chunk_duration_min,
                 deadline=deadline,
                 depends_on=depends_on,
-                user_id=inter.author.id,
             )
             new_id = provider.add_task(inter.author.id, new_task)
             await inter.edit_original_response(f"Task '{name}' added successfully with ID {new_id}.")
@@ -170,15 +169,12 @@ class AutoSchedule(commands.Cog):
                 min_chunk_duration_min=min_chunk_duration_min,
                 deadline=deadline,
                 depends_on=depends_on,
-                user_id=inter.author.id,
-                self_id=task_id,
             )
 
-            success = provider.edit_task(inter.author.id, task_id, **updates)
-            if success:
-                await inter.edit_original_response(f"Task {task_id} updated successfully.")
-            else:
-                await inter.edit_original_response(f"Task {task_id} not found.")
+            provider.update_task(inter.author.id, task_id, updates)
+            await inter.edit_original_response(f"Task {task_id} updated successfully.")
+        except ScheduleItemNotFoundError:
+            await inter.edit_original_response(f"Task {task_id} not found.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
         except Exception as e:
@@ -306,7 +302,7 @@ class AutoSchedule(commands.Cog):
             if not updates:
                 return await inter.edit_original_response("Nothing to change: name at least one field to edit.")
 
-            provider.edit_time_block(inter.author.id, block_id, **updates)
+            provider.update_time_block(inter.author.id, block_id, updates)
             await inter.edit_original_response(f"Timeblock {block_id} updated.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
@@ -390,7 +386,6 @@ class AutoSchedule(commands.Cog):
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=inter.author.id,
             )
             provider.add_routine(inter.author.id, r)
             await inter.edit_original_response(f"Fixed routine '{name}' added successfully.")
@@ -472,7 +467,6 @@ class AutoSchedule(commands.Cog):
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=inter.author.id,
             )
             provider.add_routine(inter.author.id, r)
             await inter.edit_original_response(f"Flexible routine '{name}' added successfully.")
@@ -569,15 +563,12 @@ class AutoSchedule(commands.Cog):
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=inter.author.id,
-                self_id=routine_id,
             )
 
-            success = provider.edit_routine(inter.author.id, routine_id, **updates)
-            if success:
-                await inter.edit_original_response(f"Routine {routine_id} updated successfully.")
-            else:
-                await inter.edit_original_response(f"Routine {routine_id} not found.")
+            provider.update_routine(inter.author.id, routine_id, updates)
+            await inter.edit_original_response(f"Routine {routine_id} updated successfully.")
+        except ScheduleItemNotFoundError:
+            await inter.edit_original_response(f"Routine {routine_id} not found.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
         except Exception as e:

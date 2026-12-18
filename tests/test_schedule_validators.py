@@ -25,7 +25,12 @@ sys.modules.setdefault("settings", types.ModuleType("settings"))
 
 from core.time_utils import tz  # noqa: E402
 from modules.schedule_exceptions import ScheduleValidationError  # noqa: E402
-from modules.schedule_validators import parse_deadline, parse_timeblock_bound  # noqa: E402
+from modules.schedule_validators import (  # noqa: E402
+    parse_deadline,
+    parse_timeblock_bound,
+    validate_task_creation_data,
+    validate_task_update_data,
+)
 
 EVENING = datetime.datetime(2026, 10, 20, 18, 0, tzinfo=tz)
 
@@ -74,6 +79,21 @@ class TestParseTimeblockBound(unittest.TestCase):
         for junk in ("evening", "25:00", "2026-10-20T25:00"):
             with self.subTest(junk=junk), self.assertRaises(ScheduleValidationError):
                 parse_timeblock_bound(junk, self.ANCHOR)
+
+
+class TestSessions(unittest.TestCase):
+    """What is typed for a session is read as said: the bot's choice is worked out as the task is solved."""
+
+    def test_a_shortest_session_left_out_or_0_is_the_bots_choice(self):
+        for typed in (None, 0):
+            with self.subTest(typed=typed):
+                task = validate_task_creation_data("Write", 120, min_chunk_duration_min=typed)
+                self.assertIsNone(task.min_chunk_duration)
+        self.assertEqual(validate_task_update_data(min_chunk_duration_min=0), {"min_chunk_duration": None})
+
+    def test_a_longest_session_of_0_keeps_the_task_whole(self):
+        self.assertIsNone(validate_task_creation_data("Write", 120, max_chunk_duration_min=0).max_chunk_duration)
+        self.assertEqual(validate_task_update_data(max_chunk_duration_min=0), {"max_chunk_duration": None})
 
 
 if __name__ == "__main__":
