@@ -12,12 +12,12 @@ nothing else runs while it does.
 An item goes out in the shape it is stored in (`schedule_provider.task_to_dict`
 and its siblings) and comes back in the same one: durations in whole minutes, a
 deadline or a block's bounds as ISO timestamps, a routine's times as `HH:MM`.
-A row is the whole item, so it is no way to change part of one: moving a task
-into another folder has an endpoint of its own, which changes the folder alone.
-Two ways a row does not yet save back as it was read are in
-`docs/known-issues.md`: a task whose shortest session was never worked out
-gets one, and a row from a listing read before a change made elsewhere puts
-back what it held.
+An edit comes back as the fields the user changed and the item they changed
+them over, not as the whole row: a row holds every field, and one read before
+a change made from Discord, by the agent or in another tab would put back what
+it held. The changes are laid over the item as it is stored now, and refused
+only where a field was changed on both sides. Moving a task into another
+folder is no edit of a row at all: it has an endpoint of its own.
 
 The schedule itself is read, never written: it is the engine's last solve, the
 same one the Discord message shows, and a new solve only when the data has
@@ -281,8 +281,13 @@ class ItemKind:
     get: Callable[[int, int], object | None]
     edit: Callable[..., bool]
     remove: Callable[[int, int], bool]
-    # Stored fields a row does not replace when it is saved over an item.
+    # Stored fields an edit does not replace.
     kept_on_edit: tuple[str, ...] = ("id",)
+    # Whether an edit says what changed and over which item, rather than
+    # being a row: a row holds every field of the item, and one read before a
+    # change made elsewhere would put that change back. A folder's row is its
+    # name, which is all a rename changes, so it is sent whole.
+    edited_by_changes: bool = True
 
     def replaced_fields(self, item: object) -> dict:
         return {
@@ -319,6 +324,32 @@ def schedule_to_json(schedule: SolvedSchedule, update_seconds: float | None = No
         "skipped_routines": list(schedule.skipped_routines),
         "update_seconds": update_seconds,
     }
+
+
+def _edit(body: object) -> tuple[dict, dict]:
+    """An edit as the page sends it: the item as it was read (`base`), and the fields changed over it (`changes`)."""
+    body = _object(body)
+    base, changes = body.get("base"), body.get("changes")
+    if not isinstance(base, dict) or not isinstance(changes, dict):
+        raise ScheduleValidationError(
+            "An edit is the item as it was read ('base') and the fields changed over it ('changes'). "
+            "If the page was opened before an update, reload it."
+        )
+    return base, changes
+
+
+def conflicts(base: dict, changes: dict, stored: dict) -> list[str]:
+    """
+    The fields an edit changes that were changed since it was read, and to
+    something else: the user changed them over a value they never saw.
+
+    Compared as they are spelt. Two spellings of one value -- a deadline with
+    its seconds and without -- count as a conflict only where both sides
+    changed that field to that same value, and saving again settles it.
+    """
+    return sorted(
+        key for key, value in changes.items() if base.get(key) != stored.get(key) and value != stored.get(key)
+    )
 
 
 @contextlib.contextmanager
@@ -411,6 +442,7 @@ class ScheduleWebApp:
                 provider.get_folder,
                 provider.edit_folder,
                 provider.remove_folder,
+                edited_by_changes=False,
             ),
         }
 
@@ -680,11 +712,49 @@ class ScheduleWebApp:
         return web.json_response(kind.to_dict(item), status=201)
 
     async def update_item(self, kind: ItemKind, request: web.Request) -> web.Response:
+        """
+        The changes an edit makes, laid over the item as it is stored now.
+
+        A field changed since the page read the item is left as it now is,
+        unless the user changed it too: then nothing is saved, and the answer
+        (409) holds the item as it is now and the fields both sides changed,
+        for the page to show the user before they save again. What is saved is
+        still the whole item, read through the validator of its `add`, since
+        whether one field is valid can depend on another. All of it happens in
+        one request, on the bot's event loop: nothing else writes in between.
+        """
         user_id = self._user_id(request)
         item_id = int(request.match_info["item_id"])
-        row = await self._json_body(request)
+        body = await self._json_body(request)
+
+        current = kind.get(user_id, item_id)
+        if current is None:
+            raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
+        stored = kind.to_dict(current)
 
         with _as_http_errors():
+            if kind.edited_by_changes:
+                base, changes = _edit(body)
+                changes = {key: value for key, value in changes.items() if key not in kind.kept_on_edit}
+                if clash := conflicts(base, changes, stored):
+                    raise web.HTTPConflict(
+                        text=json.dumps(
+                            {
+                                "error": f"{kind.noun} {item_id} was changed meanwhile: {', '.join(clash)}.",
+                                "item": stored,
+                                "conflicts": clash,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        content_type="application/json",
+                    )
+                if not changes:
+                    # Nothing to write: a save that changes nothing changes nothing.
+                    return web.json_response(stored)
+                row = {**stored, **changes}
+            else:
+                row = body
+
             item = kind.from_json(row, user_id, item_id)
             found = kind.edit(user_id, item_id, **kind.replaced_fields(item))
 
@@ -726,11 +796,10 @@ class ScheduleWebApp:
     async def file_task(self, request: web.Request) -> web.Response:
         """A task into a folder (`folder_id`), or out of any (null), with nothing else of it changed.
 
-        Not a row: a row is the whole task, read through `/task add`'s validator,
-        so a page that has not read the task since Discord or the agent changed
-        it would put back what it last saw, and a field the validator fills in
-        when a row leaves it empty would be filled in. Where a task is kept is
-        all a drag changes.
+        Not an edit: an edit is saved as the whole task, read through `/task
+        add`'s validator, which fills in a field the file left empty (see
+        `docs/known-issues.md`). Where a task is kept is all a drag changes, so
+        it is all this writes.
         """
         user_id = self._user_id(request)
         task_id = int(request.match_info["item_id"])

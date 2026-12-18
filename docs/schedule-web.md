@@ -47,7 +47,7 @@ Beside the calendar is a timer for the task being worked on: the session going o
 
 Below the calendar and the timer, across the whole width, is a card of three tabs — Tasks, Routines, Time blocks, each with how many items it holds — with the same kind of table:
 
-- Double-click a row or press ✎ to turn it into inputs. Enter saves, Esc cancels.
+- Double-click a row or press ✎ to turn it into inputs. Enter saves, Esc cancels. Saving sends only what you changed, so whatever was changed meanwhile from Discord, by the agent or in another tab is kept, and a row being edited shows it as soon as the page reads the list again. If a field you changed was changed meanwhile as well, nothing is saved: the row now holds the item as it is, with your edits over it, and each such cell is marked, showing what it holds now under your edit. Save again to keep yours, or cancel to keep what is there.
 - The "+" row at the bottom adds a new item, prefilled with the same defaults as the matching command.
 - The name takes whatever width the other columns leave. The priority column is headed "P.", as the note under the table says, and a task's Description narrows to "Desc." while no task has one.
 - Priority, a deadline that has passed (red) or comes within two days (yellow), the items a row comes after and a routine's skip are shown as badges, and a routine's type in the colour the calendar draws it in.
@@ -57,7 +57,7 @@ Below the calendar and the timer, across the whole width, is a card of three tab
 - Routines: ⏭ skips a routine up to and including the date you pick, like `/routine skip`. Editing the row leaves the skip as it is.
 - Time blocks: a one-off block takes a date and time, a daily or weekly one only a time of day. An end before the start means the block runs past midnight.
 
-A row is checked by the same validators as `/task add`, `/routine add_*` and `/timeblock add`, and the limits on how many items there may be are kept by the provider itself, the same for the commands, the agent and the page; so are the rules that a task can only be in a folder that exists and that a folder has a name of at most 100 characters, not another folder's (`schedule_max_folders_per_user` folders at most, 30 by default; **New folder** is greyed out at the limit). Saving a row replaces the whole item, so a cleared cell (description, deadline, dependencies) really is cleared.
+A row is checked by the same validators as `/task add`, `/routine add_*` and `/timeblock add`, and the limits on how many items there may be are kept by the provider itself, the same for the commands, the agent and the page; so are the rules that a task can only be in a folder that exists and that a folder has a name of at most 100 characters, not another folder's (`schedule_max_folders_per_user` folders at most, 30 by default; **New folder** is greyed out at the limit). A cleared cell (description, deadline, dependencies) really is cleared.
 
 ## Changing the page
 

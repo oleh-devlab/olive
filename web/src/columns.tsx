@@ -34,12 +34,18 @@ export interface Column<T> {
   numeric?: boolean;
   className?: string;
   view: (item: T, context: Context) => Shown;
+  // What a row being edited says the item now holds in this column, when a
+  // save found it changed there meanwhile too: `view`, unless that leaves
+  // out part of what the column edits.
+  now?: (item: T, context: Context) => Shown;
   init: (item: T | null, context: Context) => Draft;
   edit: (draft: Draft, set: (patch: Draft) => void, context: Context, autoFocus: boolean) => ReactNode;
   read: (draft: Draft, row: Row) => void;
 }
 
 export const text = (draft: Draft, key: string): string => (draft[key] as string | undefined) ?? "";
+
+export const shownText = (value: Shown): ReactNode => (typeof value === "object" ? value.text : value);
 
 function readNumber(value: string, label: string): number | null {
   const trimmed = value.trim();
@@ -127,11 +133,23 @@ export function settleGroup<T>(grouping: Grouping<T>, draft: Draft, groups: Item
 
 // A column with the group an item is in picked beside it while the row is
 // edited -- the name's, which has the room. Shown, the group is the heading
-// the row sits under, so the cell says nothing more of it.
+// the row sits under, so the cell says nothing more of it; what a clash says
+// the item now holds there names both.
 export function withGroupPicker<T extends Item>(column: Column<T>, grouping: Grouping<T>): Column<T> {
   const { field } = grouping;
   return {
     ...column,
+    now: (item, context) => {
+      const group = listedGroup(grouping, item, context.groups);
+      const name = context.groups.find((other) => other.id === group)?.name ?? grouping.none;
+      return {
+        text: (
+          <>
+            {shownText((column.now ?? column.view)(item, context))} · {name}
+          </>
+        ),
+      };
+    },
     init: (item, context) => {
       const group = item ? groupOf(grouping, item) : null;
       return settleGroup(

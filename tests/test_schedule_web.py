@@ -138,6 +138,10 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         return (await response.json())["tasks"]
 
+    async def edit(self, path: str, base: dict, changes: dict):
+        """An edit as the page sends one: the item as the page read it, and the fields changed over it."""
+        return await self.client.put(path, json={"base": base, "changes": changes})
+
 
 class TestSignIn(WebTestCase):
     async def test_the_page_is_served_with_a_strict_policy(self):
@@ -260,7 +264,8 @@ class TestTaskTable(WebTestCase):
         before = await self.tasks()
 
         for task in before:
-            response = await self.client.put(f"/api/tasks/{task['id']}", json=task)
+            # Every field sent back as it was read: what an old page sent as a row.
+            response = await self.edit(f"/api/tasks/{task['id']}", task, task)
             self.assertEqual(response.status, 200, await response.text())
 
         self.assertEqual(await self.tasks(), before)
@@ -332,7 +337,7 @@ class TestTaskTable(WebTestCase):
         self.assertEqual(response.status, 409)
         self.assertEqual(len(self.provider.list_tasks(USER)), 1)
 
-    async def test_saving_a_row_replaces_the_task_so_a_cleared_cell_clears_the_field(self):
+    async def test_an_edit_can_clear_a_field(self):
         first = await (await self.client.post("/api/tasks", json=row(name="First"))).json()
         created = await (
             await self.client.post(
@@ -342,9 +347,17 @@ class TestTaskTable(WebTestCase):
         ).json()
         self.redrawn.clear()
 
-        response = await self.client.put(
+        response = await self.edit(
             f"/api/tasks/{created['id']}",
-            json=row(name="Renamed", duration=30, max_chunk_duration=None, description="", deadline=None),
+            created,
+            {
+                "name": "Renamed",
+                "duration": 30,
+                "max_chunk_duration": None,
+                "description": "",
+                "deadline": None,
+                "depends_on": [],
+            },
         )
         self.assertEqual(response.status, 200, await response.text())
 
@@ -359,15 +372,90 @@ class TestTaskTable(WebTestCase):
 
     async def test_a_task_cannot_wait_for_itself(self):
         created = await (await self.client.post("/api/tasks", json=row())).json()
-        response = await self.client.put(f"/api/tasks/{created['id']}", json=row(depends_on=[created["id"]]))
+        response = await self.edit(f"/api/tasks/{created['id']}", created, {"depends_on": [created["id"]]})
         self.assertEqual(response.status, 400)
         self.assertEqual(self.provider.get_task(USER, created["id"]).depends_on, [])
 
     async def test_saving_a_task_that_is_gone_is_not_found(self):
-        response = await self.client.put("/api/tasks/7", json=row())
+        response = await self.edit("/api/tasks/7", row(id=7), {"name": "Renamed"})
         self.assertEqual(response.status, 404)
         self.assertEqual(self.provider.list_tasks(USER), [])
         self.assertEqual(self.redrawn, [])
+
+    async def test_an_edit_keeps_what_was_changed_elsewhere_since_it_was_read(self):
+        created = await (await self.client.post("/api/tasks", json=row(duration=120, priority=2))).json()
+        # Logged from Discord while the page still shows 120 minutes left.
+        self.provider.spend_task_time(USER, created["id"], 30)
+
+        response = await self.edit(f"/api/tasks/{created['id']}", created, {"priority": 5})
+        self.assertEqual(response.status, 200, await response.text())
+
+        saved = await response.json()
+        self.assertEqual((saved["duration"], saved["priority"]), (90, 5))
+        self.assertEqual(await self.tasks(), [saved])
+
+    async def test_a_field_changed_on_both_sides_is_refused_with_the_task_as_it_is_now(self):
+        created = await (await self.client.post("/api/tasks", json=row(duration=120, priority=2))).json()
+        self.provider.spend_task_time(USER, created["id"], 30)
+        now = await self.tasks()
+        self.redrawn.clear()
+
+        response = await self.edit(f"/api/tasks/{created['id']}", created, {"duration": 100, "priority": 5})
+        self.assertEqual(response.status, 409)
+        body = await response.json()
+        self.assertEqual(body["conflicts"], ["duration"])
+        self.assertEqual([body["item"]], now)
+        self.assertIn("error", body)
+
+        # Nothing of it is saved, not even what did not clash.
+        self.assertEqual(await self.tasks(), now)
+        self.assertEqual(self.redrawn, [])
+
+        # Saved again over the task as it is now, it goes through.
+        response = await self.edit(f"/api/tasks/{created['id']}", body["item"], {"duration": 100, "priority": 5})
+        self.assertEqual(response.status, 200, await response.text())
+        saved = await response.json()
+        self.assertEqual((saved["duration"], saved["priority"]), (100, 5))
+
+    async def test_a_field_changed_to_the_same_value_on_both_sides_is_no_conflict(self):
+        created = await (await self.client.post("/api/tasks", json=row(priority=2))).json()
+        self.provider.edit_task(USER, created["id"], priority=7)
+
+        response = await self.edit(f"/api/tasks/{created['id']}", created, {"priority": 7, "name": "Renamed"})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["name"], "Renamed")
+
+    async def test_an_edit_that_changes_nothing_writes_nothing(self):
+        # Made as `/task` makes one and lengthened from Discord: no shortest
+        # session, which reading it through the validator would fill in.
+        task = validate_task_creation_data("Write report", 30)
+        task_id = self.provider.add_task(USER, task)
+        self.provider.edit_task(USER, task_id, duration=datetime.timedelta(minutes=90))
+        [listed] = await self.tasks()
+        revision = schedule_provider.data_revision(USER)
+
+        # What an edit may not change is no change either.
+        response = await self.edit(f"/api/tasks/{task_id}", listed, {"id": 99})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(await response.json(), listed)
+        self.assertEqual(await self.tasks(), [listed])
+        self.assertEqual(schedule_provider.data_revision(USER), revision)
+        self.assertEqual(self.redrawn, [])
+
+    async def test_an_edit_needs_the_task_it_was_made_over(self):
+        created = await (await self.client.post("/api/tasks", json=row())).json()
+        for label, body in (
+            ("a row, as an old page sends it", row(name="Renamed")),
+            ("no base", {"changes": {"name": "Renamed"}}),
+            ("base not an object", {"base": [created], "changes": {"name": "Renamed"}}),
+            ("changes not an object", {"base": created, "changes": [["name", "Renamed"]]}),
+            ("not an object", [created]),
+        ):
+            with self.subTest(label):
+                response = await self.client.put(f"/api/tasks/{created['id']}", json=body)
+                self.assertEqual(response.status, 400, await response.text())
+                self.assertIn("error", await response.json())
+        self.assertEqual(await self.tasks(), [created])
 
     async def test_removing_a_task_also_drops_it_from_what_waited_for_it(self):
         first = await (await self.client.post("/api/tasks", json=row(name="First"))).json()
@@ -655,17 +743,22 @@ class TestRoutineTable(SignedInTestCase):
         before = await self.routines()
 
         for routine in before:
-            response = await self.client.put(f"/api/routines/{routine['id']}", json=routine)
+            response = await self.edit(f"/api/routines/{routine['id']}", routine, routine)
             self.assertEqual(response.status, 200, await response.text())
 
         self.assertEqual(await self.routines(), before)
         self.assertEqual(before[1]["resume_after"], until)
 
-    async def test_saving_a_row_replaces_the_routine(self):
-        created = await (await self.client.post("/api/routines", json=routine_row())).json()
-        body = routine_row(name="Evening run", type="flexible", time=None, deadline_time="21:00", priority=None)
+        # A skip has an endpoint of its own: an edit does not lift it.
+        response = await self.edit(f"/api/routines/{second['id']}", before[1], {"resume_after": None, "priority": 4})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["resume_after"], until)
 
-        response = await self.client.put(f"/api/routines/{created['id']}", json=body)
+    async def test_an_edit_can_change_what_kind_of_routine_it_is(self):
+        created = await (await self.client.post("/api/routines", json=routine_row())).json()
+        changes = {"name": "Evening run", "type": "flexible", "time": None, "deadline_time": "21:00", "priority": None}
+
+        response = await self.edit(f"/api/routines/{created['id']}", created, changes)
         self.assertEqual(response.status, 200, await response.text())
         stored = self.provider.get_routine(USER, created["id"])
         self.assertEqual((stored.name, stored.type, stored.time), ("Evening run", "flexible", None))
@@ -673,7 +766,7 @@ class TestRoutineTable(SignedInTestCase):
 
     async def test_a_routine_cannot_wait_for_itself(self):
         created = await (await self.client.post("/api/routines", json=routine_row())).json()
-        response = await self.client.put(f"/api/routines/{created['id']}", json=routine_row(depends_on=[created["id"]]))
+        response = await self.edit(f"/api/routines/{created['id']}", created, {"depends_on": [created["id"]]})
         self.assertEqual(response.status, 400)
 
     async def test_skipping_takes_what_routine_skip_takes(self):
@@ -703,7 +796,7 @@ class TestRoutineTable(SignedInTestCase):
         self.assertEqual(response.status, 409)
 
     async def test_a_routine_that_is_gone_is_not_found(self):
-        self.assertEqual((await self.client.put("/api/routines/5", json=routine_row())).status, 404)
+        self.assertEqual((await self.edit("/api/routines/5", routine_row(id=5), {"name": "X"})).status, 404)
         self.assertEqual((await self.client.delete("/api/routines/5")).status, 404)
         self.assertEqual(self.redrawn, [])
 
@@ -770,17 +863,17 @@ class TestTimeBlockTable(SignedInTestCase):
         before = await self.blocks()
 
         for block in before:
-            response = await self.client.put(f"/api/time-blocks/{block['id']}", json=block)
+            response = await self.edit(f"/api/time-blocks/{block['id']}", block, block)
             self.assertEqual(response.status, 200, await response.text())
 
         self.assertEqual(await self.blocks(), before)
 
-    async def test_saving_a_row_can_change_how_a_block_repeats(self):
+    async def test_an_edit_can_change_how_a_block_repeats(self):
         created = await (
             await self.client.post("/api/time-blocks", json=block_row(repeat="weekly", weekdays=[0]))
         ).json()
 
-        response = await self.client.put(f"/api/time-blocks/{created['id']}", json=block_row(repeat="daily"))
+        response = await self.edit(f"/api/time-blocks/{created['id']}", created, {"repeat": "daily", "weekdays": None})
         self.assertEqual(response.status, 200, await response.text())
         stored = self.provider.get_time_block(USER, created["id"])
         self.assertTrue(stored.daily)
@@ -793,7 +886,7 @@ class TestTimeBlockTable(SignedInTestCase):
         self.assertEqual(response.status, 409)
 
     async def test_a_block_that_is_gone_is_not_found(self):
-        self.assertEqual((await self.client.put("/api/time-blocks/5", json=block_row())).status, 404)
+        self.assertEqual((await self.edit("/api/time-blocks/5", block_row(id=5), {"name": "X"})).status, 404)
         self.assertEqual((await self.client.delete("/api/time-blocks/5")).status, 404)
 
         created = await (await self.client.post("/api/time-blocks", json=block_row())).json()
@@ -827,11 +920,11 @@ class TestFolders(SignedInTestCase):
 
         [listed] = await self.tasks()
         self.assertEqual(listed["folder_id"], work["id"])
-        self.assertEqual((await self.client.put(f"/api/tasks/{created['id']}", json=listed)).status, 200)
+        self.assertEqual((await self.edit(f"/api/tasks/{created['id']}", listed, listed)).status, 200)
         self.assertEqual(await self.tasks(), [listed])
 
-        # A row without one takes the task out of it: a row is the whole task.
-        await self.client.put(f"/api/tasks/{created['id']}", json=row())
+        # An edit can take the task out of it, as the row's picker does.
+        await self.edit(f"/api/tasks/{created['id']}", listed, {"folder_id": None})
         self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
 
     async def test_a_task_cannot_go_into_a_folder_that_is_not_there(self):
@@ -905,7 +998,8 @@ class TestFolders(SignedInTestCase):
         self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
 
         # A page still offering the folder cannot put a task back into it.
-        response = await self.client.put(f"/api/tasks/{created['id']}", json=row(folder_id=work["id"]))
+        [listed] = await self.tasks()
+        response = await self.edit(f"/api/tasks/{created['id']}", listed, {"folder_id": work["id"]})
         self.assertEqual(response.status, 400)
         self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
 

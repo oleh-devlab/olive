@@ -1,9 +1,13 @@
 export class ApiError extends Error {
   status: number;
+  // The rest of what the server answered, such as the item a refused edit
+  // clashed with.
+  data: Record<string, unknown>;
 
-  constructor(message: string, status = 0) {
+  constructor(message: string, status = 0, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -24,6 +28,9 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   if (response.status === 204) return null as T;
 
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new ApiError(data.error || `Error ${response.status}`, response.status);
+  if (!response.ok) {
+    const answer = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+    throw new ApiError(answer.error || `Error ${response.status}`, response.status, answer);
+  }
   return data as T;
 }

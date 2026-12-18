@@ -51,24 +51,12 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 
 **What the fix should be:** check the lengths in `ScheduleProvider` for every caller, as folder names are (`_folder_name`), and accept a name or description that is already stored unchanged, so items made before the limit can still be edited.
 
-## Saving a row from a page opened earlier undoes what was changed since
+## Editing a task on the page can change how it is split
 
-**Where:** `ScheduleWebApp.update_item` in `src/modules/schedule_web.py` (`PUT /api/tasks|routines|time-blocks/{id}`) replaces the whole item with the row and compares it with nothing. The page's tables read their items again only after a write of their own; `Table.tsx` keeps the item a row was opened from (`editing.base`) but does not send it.
+**Where:** `calculate_chunk_durations` in `src/modules/schedule_validators.py` runs only in `validate_task_creation_data`. `validate_task_update_data` -- `/task edit` and the agent's `edit_task` -- does not run it, and the web reads every edit with the creation validator: `ScheduleWebApp.update_item` lays the fields the user changed over the task as stored and reads the whole of it through that validator.
 
-**What a user sees:** the page is open on a task with 120 min left. From Discord, `/task spend 30` leaves 90. On the page the user changes the task's priority and saves: the task has 120 min left again, the 30 minutes logged are gone, and the page says only that the task was saved. The same goes for any field changed from Discord, by the agent or in another tab, and for routines and time blocks.
+**What a user sees:** a task added from Discord with a duration no longer than its longest session has no shortest session ("Min." empty). Lengthened from Discord, it still has none. Edited on the page -- renamed, say -- it gets one (15 minutes, or the longest session if that is shorter), the schedule is solved again, and the task may be split differently. The same task is planned one way or the other depending on where it was last changed. Saving its row without a change writes nothing, so that alone no longer does it.
 
-**Why:** a row is the whole item -- which is what lets a cleared cell clear a field -- and the server cannot tell a field the user changed from one the page still holds from before.
+**Why:** the shortest session is worked out when a task is made, from its duration, and not again when the duration it was worked out from changes. Reading a stored task through the creation validator works it out wherever the file left it empty, whichever field the edit changed.
 
-**What the fix should be:** the row carries the item it was opened from, which the page already keeps; the server refuses it (409) when the stored item is no longer that one, and the page reads the item again and keeps what the user typed over it, saying what changed meanwhile.
-
-**Until it is fixed:** reload the page before editing a row if something was changed from Discord or by the agent since it was opened.
-
-## Saving a task's row unchanged can change how it is split
-
-**Where:** `calculate_chunk_durations` in `src/modules/schedule_validators.py` runs only in `validate_task_creation_data`. `validate_task_update_data` -- `/task edit` and the agent's `edit_task` -- does not run it, and the web reads every row with the creation validator.
-
-**What a user sees:** a task added from Discord with a duration no longer than its longest session has no shortest session ("Min." empty). Lengthened from Discord, it still has none. Opened on the page and saved without a change, it gets one (15 minutes, or the longest session if that is shorter), the schedule is solved again, and the task may be split differently. The same task is planned one way or the other depending on where its duration was last changed.
-
-**Why:** the shortest session is worked out when a task is made, from its duration, and not again when the duration it was worked out from changes. So "a row read from the API saves back as it is" holds for a task the page made, not for every task.
-
-**What the fix should be:** work it out in one place every way of changing a task goes through, whenever the duration or the longest session changes as well as at creation; then test that a row saves back unchanged for tasks made by `/task` and by the agent, not only by the page.
+**What the fix should be:** work it out in one place every way of changing a task goes through, whenever the duration or the longest session changes as well as at creation; then test that an edit changing one field of a task made by `/task` or by the agent leaves the others as they were.

@@ -15,6 +15,7 @@ import {
   groupOf,
   listedGroup,
   settleGroup,
+  shownText,
   type Column,
   type Folded,
   type Context,
@@ -23,6 +24,7 @@ import {
   type Row,
   type Shown,
 } from "./columns";
+import { changesOf, clashOf, columnsHolding, draftOf, readRow, rebase, rebaseQuietly, same } from "./edits";
 import { Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
@@ -54,6 +56,16 @@ export interface TableConfig<T extends Item> {
   note?: string;
   columns: Column<T>[];
   grouping?: Grouping<T>;
+}
+
+// A row being edited: what is typed into it (`draft`), over the item it was
+// typed over (`base`), and the columns a save found changed meanwhile there
+// too (`clashes`), marked until the row is saved or left.
+interface Editing<T> {
+  id: number;
+  base: T;
+  draft: Draft;
+  clashes?: number[];
 }
 
 // Where an item is listed: a group's id, null for none, and what it is called.
@@ -116,6 +128,8 @@ function EditorRow<T extends Item>({
   noun,
   saving,
   focusFirst,
+  base,
+  clashes = [],
   ref,
   set,
   onSave,
@@ -129,6 +143,10 @@ function EditorRow<T extends Item>({
   noun: string;
   saving: boolean;
   focusFirst: boolean;
+  // The item being edited, as far as the table knows it now.
+  base?: T;
+  // The columns changed meanwhile where the user changed them too.
+  clashes?: number[];
   ref?: Ref<HTMLTableRowElement>;
   set: (patch: Draft) => void;
   onSave: () => void;
@@ -150,8 +168,15 @@ function EditorRow<T extends Item>({
     >
       <td className="num id">{isNew ? "+" : id}</td>
       {columns.map((column, index) => (
-        <td key={index} className={classes(narrow[index] && "narrow")}>
+        <td
+          key={index}
+          className={classes(narrow[index] && "narrow", clashes.includes(index) && "clash")}
+          title={clashes.includes(index) ? "Changed meanwhile here too. Above is your edit; below, what it holds now." : undefined}
+        >
           {column.edit(draft, set, context, focusFirst && index === 0)}
+          {base && clashes.includes(index) && (
+            <span className="clash-now">now {shownText((column.now ?? column.view)(base, context))}</span>
+          )}
         </td>
       ))}
       <td className="actions">
@@ -198,9 +223,9 @@ export function Table<T extends Item>({
   const [limits, setLimits] = useState<Limits>({});
   const [defaults, setDefaults] = useState<Defaults>({});
   const [loaded, setLoaded] = useState(false);
-  // The row being edited: what is typed into it, over the item as it was
-  // when editing began.
-  const [editing, setEditing] = useState<{ id: number; base: T; draft: Draft } | null>(null);
+  // The row being edited: what is typed into it, over the item it was typed
+  // over (`base`), and where saving it clashed with a change made meanwhile.
+  const [editing, setEditing] = useState<Editing<T> | null>(null);
   // Kept apart from the rest so that what is being typed into it survives
   // another row being edited or a reload -- but not a change in how many
   // items there are, which may bring the limit up in its place.
@@ -226,10 +251,7 @@ export function Table<T extends Item>({
 
   const context: Context = { items, limits, defaults, groups };
 
-  const initDraft = useCallback(
-    (item: T | null, ctx: Context): Draft => Object.assign({}, ...columns.map((column) => column.init(item, ctx))),
-    [columns],
-  );
+  const initDraft = useCallback((item: T | null, ctx: Context): Draft => draftOf(columns, item, ctx), [columns]);
 
   const apply = useCallback(
     (data: Listing, renew: boolean): Context => {
@@ -241,18 +263,22 @@ export function Table<T extends Item>({
       setLimits(ctx.limits);
       setDefaults(ctx.defaults);
       setLoaded(true);
-      // A row being edited keeps what was typed into it while its item is
-      // what it was when editing began -- another row saved or a folder
-      // renamed is no reason to lose it -- and starts again from what the
-      // server holds once the item changed under it, which what was typed may
-      // no longer fit.
+      // A row being edited keeps what was typed into it. An item changed
+      // under it -- time logged from Discord, say -- takes what was typed over
+      // onto it, so the rest of the row shows what the item now holds; unless
+      // that would hide something: the same field changed there too, or what
+      // was typed reading differently over the item. Then the row stays over
+      // the item it was typed over, and saving it is when the server says
+      // what clashes. Saving sends only what was changed either way, so
+      // nothing changed meanwhile is put back.
       setEditing((current) => {
         const item = current && list.find((candidate) => candidate.id === current.id);
         if (!item) return null;
-        if (JSON.stringify(item) !== JSON.stringify(current.base)) {
-          return { id: item.id, base: item, draft: initDraft(item, ctx) };
-        }
-        return grouping ? { ...current, draft: settleGroup(grouping, current.draft, listed) } : current;
+        const settle = (draft: Draft) => (grouping ? settleGroup(grouping, draft, listed) : draft);
+        const moved = same(item, current.base) ? null : rebaseQuietly(columns, current.base, current.draft, item, ctx);
+        if (moved) return { ...current, base: item, draft: settle(moved) };
+        const draft = settle(current.draft);
+        return draft === current.draft ? current : { ...current, draft };
       });
       setNewDraft((current) => {
         const draft = current && !renew ? current : initDraft(null, ctx);
@@ -270,13 +296,15 @@ export function Table<T extends Item>({
       onLoaded?.(data);
       return ctx;
     },
-    [listKey, grouping, initDraft, onLoaded, setFolded],
+    [listKey, grouping, columns, initDraft, onLoaded, setFolded],
   );
 
-  async function load(renew = false) {
+  // Reads the listing again and shows it, unless a later read was asked for
+  // meanwhile; what it showed, if it did.
+  async function load(renew = false): Promise<Context | null> {
     const number = ++reads.current;
     const data = await api<Listing>("GET", endpoint);
-    if (number === reads.current) apply(data, renew);
+    return number === reads.current ? apply(data, renew) : null;
   }
 
   useEffect(() => {
@@ -289,12 +317,6 @@ export function Table<T extends Item>({
       reads.current += 1;
     };
   }, [endpoint, apply, fail, reload]);
-
-  function readDraft(draft: Draft): Row {
-    const row: Row = {};
-    for (const column of columns) column.read(draft, row);
-    return row;
-  }
 
   // Runs a write unless one is under way, marking the row it is about.
   async function write(what: number | "new", run: () => Promise<void>) {
@@ -311,30 +333,70 @@ export function Table<T extends Item>({
     }
   }
 
-  async function save(draft: Draft, id: number | null) {
+  async function add(draft: Draft) {
     let row: Row;
     try {
-      row = readDraft(draft);
+      row = readRow(columns, draft);
     } catch (error) {
       return fail(error);
     }
 
-    await write(id ?? "new", async () => {
-      if (id === null) {
-        const created = await api<T>("POST", endpoint, row);
-        // Into a group folded away, it would be added and nowhere to be seen.
-        if (grouping) unfold(groupOf(grouping, created));
-        await load(true);
-        setAdded((count) => count + 1);
-        onChange?.();
-        notify(`${noun} #${created.id} added.`);
-      } else {
-        await api("PUT", `${endpoint}/${id}`, row);
-        setEditing(null);
-        await load();
-        onChange?.();
-        notify(`${noun} #${id} saved.`);
+    await write("new", async () => {
+      const created = await api<T>("POST", endpoint, row);
+      // Into a group folded away, it would be added and nowhere to be seen.
+      if (grouping) unfold(groupOf(grouping, created));
+      await load(true);
+      setAdded((count) => count + 1);
+      onChange?.();
+      notify(`${noun} #${created.id} added.`);
+    });
+  }
+
+  // Sends what the row changes over the item it was typed over, which the
+  // server lays over the item as it is now. Refused where a field was changed
+  // meanwhile too, the row moves onto the item as it is now, keeping what was
+  // typed, with those fields marked: what to keep is the user's to say, by
+  // saving again or not.
+  async function update({ id, base, draft }: Editing<T>) {
+    let changes: Row;
+    try {
+      changes = changesOf(columns, base, draft, context);
+    } catch (error) {
+      return fail(error);
+    }
+    if (Object.keys(changes).length === 0) return setEditing(null);
+
+    await write(id, async () => {
+      try {
+        await api("PUT", `${endpoint}/${id}`, { base, changes });
+      } catch (error) {
+        const clash = clashOf<T>(error);
+        if (!clash) throw error;
+        // Onto the listing as it is now, folders and all: a folder the page
+        // has not read yet would read as none, and moving the row onto it
+        // would then take the item out of it.
+        const now = await load().catch(() => null);
+        const item = now ? (now.items as T[]).find((candidate) => candidate.id === id) : clash.item;
+        setEditing((current) =>
+          current?.id === id && item
+            ? {
+                id,
+                base: item,
+                draft: rebase(columns, current.base, current.draft, item, now ?? context),
+                clashes: columnsHolding(columns, current.draft, clash.fields),
+              }
+            : current,
+        );
+        notify(
+          `${noun} #${id} was changed meanwhile where you changed it too. ` +
+            "Your edits are kept: check the marked cells and save again.",
+        );
+        return;
       }
+      setEditing(null);
+      await load();
+      onChange?.();
+      notify(`${noun} #${id} saved.`);
     });
   }
 
@@ -474,27 +536,43 @@ export function Table<T extends Item>({
   // A row being edited mounts afresh, so its first input takes the focus; so
   // does the new row, but only once something has been added through it --
   // not when the page first loads.
-  function editorRow(draft: Draft, id: number | null) {
-    const isNew = id === null;
+  function editorRow(row: Editing<T>) {
     return (
       <EditorRow
-        key={isNew ? `new-${added}` : `edit-${id}`}
-        ref={isNew ? newRow : undefined}
-        id={id}
+        key={`edit-${row.id}`}
+        id={row.id}
+        draft={row.draft}
+        columns={columns}
+        context={context}
+        narrow={narrow}
+        noun={noun}
+        saving={saving === row.id}
+        focusFirst
+        base={row.base}
+        clashes={row.clashes}
+        set={(patch) => setEditing((current) => current && { ...current, draft: { ...current.draft, ...patch } })}
+        onSave={() => void update(row)}
+        onCancel={() => setEditing(null)}
+      />
+    );
+  }
+
+  function newEditorRow(draft: Draft) {
+    return (
+      <EditorRow
+        key={`new-${added}`}
+        ref={newRow}
+        id={null}
         draft={draft}
         columns={columns}
         context={context}
         narrow={narrow}
         noun={noun}
-        saving={saving === (id ?? "new")}
-        focusFirst={!isNew || added > 0}
-        set={
-          isNew
-            ? (patch) => setNewDraft((current) => ({ ...current, ...patch }))
-            : (patch) => setEditing((current) => current && { ...current, draft: { ...current.draft, ...patch } })
-        }
-        onSave={() => void save(draft, id)}
-        onCancel={() => setEditing(null)}
+        saving={saving === "new"}
+        focusFirst={added > 0}
+        set={(patch) => setNewDraft((current) => ({ ...current, ...patch }))}
+        onSave={() => void add(draft)}
+        onCancel={() => undefined}
       />
     );
   }
@@ -510,7 +588,7 @@ export function Table<T extends Item>({
   };
 
   const rows = (list: T[]) =>
-    list.map((item) => (editing?.id === item.id ? editorRow(editing.draft, item.id) : viewRow(item)));
+    list.map((item) => (editing?.id === item.id ? editorRow(editing) : viewRow(item)));
 
   // What a group folded away still shows: the row being edited in it, if
   // any, which folding it is no reason to hide or to drop.
@@ -649,7 +727,7 @@ export function Table<T extends Item>({
                 </td>
               </tr>
             )}
-            {loaded && !atLimit && newDraft && editorRow(newDraft, null)}
+            {loaded && !atLimit && newDraft && newEditorRow(newDraft)}
           </tfoot>
         </table>
       </div>
