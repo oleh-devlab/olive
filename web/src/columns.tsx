@@ -15,7 +15,11 @@ export interface Context {
   // What a table groups its items into, such as the tasks' folders; none if it does not.
   groups: Item[];
   // False while the groups are hidden from view: the page as if there were
-  // none, though every item stays in its own.
+  // none, though every item stays in its own. Only what a column shows may
+  // ask it -- `view`, `edit`, `now` -- never `init` or `read`: a draft that
+  // read differently with the groups out of sight would make showing or
+  // hiding them a change to save. (`unseenGroup` is what keeps a hidden group
+  // out of what is saved.)
   groupsShown?: boolean;
 }
 
@@ -134,15 +138,24 @@ export function settleGroup<T>(grouping: Grouping<T>, draft: Draft, groups: Item
   return { ...draft, [grouping.field]: "" };
 }
 
+// What a row saves of its group while the groups are hidden: the one the item
+// is in, none for a new one, whatever the draft holds -- a group picked before
+// they were hidden included. A row cannot change what it does not show.
+export function unseenGroup<T>(grouping: Grouping<T>, draft: Draft, base: T | null, groups: Item[]): Draft {
+  const group = base ? groupOf(grouping, base) : null;
+  return settleGroup(grouping, { ...draft, [grouping.field]: group === null ? "" : String(group) }, groups);
+}
+
 // A column with the group an item is in picked beside it while the row is
 // edited -- the name's, which has the room. Shown, the group is the heading
 // the row sits under, so the cell says nothing more of it; what a clash says
-// the item now holds there names both.
+// the item now holds there names both, while the groups are shown.
 export function withGroupPicker<T extends Item>(column: Column<T>, grouping: Grouping<T>): Column<T> {
   const { field } = grouping;
   return {
     ...column,
     now: (item, context) => {
+      if (context.groupsShown === false) return (column.now ?? column.view)(item, context);
       const group = listedGroup(grouping, item, context.groups);
       const name = context.groups.find((other) => other.id === group)?.name ?? grouping.none;
       return {

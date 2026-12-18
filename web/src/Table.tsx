@@ -16,6 +16,7 @@ import {
   listedGroup,
   settleGroup,
   shownText,
+  unseenGroup,
   type Column,
   type Folded,
   type Context,
@@ -372,20 +373,25 @@ export function Table<T extends Item>({
     setKept((current) => (current.search === search ? { search, ids: [...current.ids, id] } : { search, ids: [id] }));
   }
 
+  // What a row saves: as typed, but for a group while the groups are hidden,
+  // which stays the item's -- none for a new one, rather than the group the
+  // new row last added to, which the user could not see it go into.
+  const asShown = (draft: Draft, base: T | null): Draft =>
+    grouping && !groupsShown ? unseenGroup(grouping, draft, base, groups) : draft;
+
   async function add(draft: Draft) {
     let row: Row;
     try {
-      // With the groups out of sight, none is picked: the group the new row
-      // last added to would otherwise be one the user cannot see it go into.
-      row = readRow(columns, grouping && !groupsShown ? { ...draft, [grouping.field]: "" } : draft);
+      row = readRow(columns, asShown(draft, null));
     } catch (error) {
       return fail(error);
     }
 
     await write("new", async () => {
       const created = await api<T>("POST", endpoint, row);
-      // Into a group folded away, it would be added and nowhere to be seen.
-      if (grouping) unfold(groupOf(grouping, created));
+      // Into a group folded away, it would be added and nowhere to be seen;
+      // with the groups hidden, none is folded and none is unfolded.
+      if (grouping && groupsShown) unfold(groupOf(grouping, created));
       await load(true);
       setAdded((count) => count + 1);
       onChange?.();
@@ -409,7 +415,7 @@ export function Table<T extends Item>({
   async function update({ id, base, draft }: Editing<T>) {
     let changes: Row;
     try {
-      changes = changesOf(columns, base, draft, context);
+      changes = changesOf(columns, base, asShown(draft, base), context);
     } catch (error) {
       return fail(error);
     }

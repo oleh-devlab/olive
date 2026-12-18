@@ -597,7 +597,7 @@ export default function App({ loginError }: { loginError?: string }) {
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
                     choose.{withFolders && " Drag a task by its number onto a folder to move it there."}
                   </p>
-                  {(tasks.length > 0 || folders.length > 0) && (
+                  {(tasks.length > 0 || withFolders) && (
                     <SearchField
                       label={withFolders ? "Search tasks and folders" : "Search tasks"}
                       value={queryOf("tasks")}
@@ -607,7 +607,6 @@ export default function App({ loginError }: { loginError?: string }) {
                   {(folders.length > 0 || !foldersShown) && (
                     <button
                       type="button"
-                      aria-pressed={!foldersShown}
                       title={foldersShown ? "List the tasks without their folders" : "List the tasks by folder again"}
                       onClick={() => showFolders(!foldersShown)}
                     >
