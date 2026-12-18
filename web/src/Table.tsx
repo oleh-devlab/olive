@@ -96,6 +96,10 @@ interface Props<T extends Item> {
   reload?: Reload;
   // What is being searched for: only the items found are listed (see search.ts).
   query?: string;
+  // False to show the items as if they had no groups: no headings, no
+  // dragging, no picker. Only the view: every item keeps its group, and an
+  // edit leaves it there.
+  groupsShown?: boolean;
 }
 
 // An icon button in a row's actions: what it does is its title and label.
@@ -237,6 +241,7 @@ export function Table<T extends Item>({
   reload = NEVER_RELOADED,
   folding,
   query = "",
+  groupsShown = true,
 }: Props<T>) {
   const { columns, endpoint, listKey, noun, grouping } = config;
   const [items, setItems] = useState<T[]>([]);
@@ -275,7 +280,9 @@ export function Table<T extends Item>({
   // other way round, and the older would put back what the newer has not.
   const reads = useRef(0);
 
-  const context: Context = { items, limits, defaults, groups };
+  const context: Context = { items, limits, defaults, groups, groupsShown };
+  // Whether the items are listed by group: a table with groups, shown.
+  const byGroup = Boolean(grouping) && groupsShown && groups.length > 0;
 
   const initDraft = useCallback((item: T | null, ctx: Context): Draft => draftOf(columns, item, ctx), [columns]);
 
@@ -368,7 +375,9 @@ export function Table<T extends Item>({
   async function add(draft: Draft) {
     let row: Row;
     try {
-      row = readRow(columns, draft);
+      // With the groups out of sight, none is picked: the group the new row
+      // last added to would otherwise be one the user cannot see it go into.
+      row = readRow(columns, grouping && !groupsShown ? { ...draft, [grouping.field]: "" } : draft);
     } catch (error) {
       return fail(error);
     }
@@ -537,7 +546,7 @@ export function Table<T extends Item>({
         }}
       >
         <td className="num id">
-          {grouping && groups.length > 0 ? (
+          {grouping && byGroup ? (
             // There while a write keeps it from being dragged, so the column
             // does not change width with every save.
             <span
@@ -622,7 +631,7 @@ export function Table<T extends Item>({
   const atLimit = items.length >= (limits.max_items ?? Infinity);
   // Rows go from group to group by dragging, with the mouse; the group
   // picker in an edited row is the way from a keyboard or a touch screen.
-  const movable = Boolean(grouping) && groups.length > 0 && saving === null;
+  const movable = byGroup && saving === null;
   const sectionOf = (item: T): number | null => (grouping ? listedGroup(grouping, item, groups) : null);
   const placeOf = (item: T): Place => {
     const group = sectionOf(item);
@@ -636,7 +645,11 @@ export function Table<T extends Item>({
   const matches = (item: T): boolean =>
     matchesAll(
       words,
-      [...(config.search?.(item) ?? [item.name]), groups.find((group) => group.id === sectionOf(item))?.name],
+      [
+        ...(config.search?.(item) ?? [item.name]),
+        // A group's name finds what is in it only while the groups are shown.
+        byGroup ? groups.find((group) => group.id === sectionOf(item))?.name : null,
+      ],
       item.id,
     );
   // What is listed while searching: what was found, the row being edited, and
@@ -702,7 +715,7 @@ export function Table<T extends Item>({
   );
 
   function bodies() {
-    if (!grouping || groups.length === 0) {
+    if (!grouping || !byGroup) {
       const shown = items.filter(found);
       return searching && items.length > 0 && shown.length === 0 ? nothingFound : <tbody>{rows(shown)}</tbody>;
     }

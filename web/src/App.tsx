@@ -7,8 +7,10 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Close,
+  Folders,
   LogOut,
   Logo,
+  NoFolders,
   Pencil,
   Plus,
   Search,
@@ -59,10 +61,12 @@ function SearchField({ label, value, onChange }: { label: string; value: string;
 // the calendar's toolbar, where it takes no width of its own.
 const STACKED_BELOW_PX = 760;
 const PANEL_PX = 248;
-// The only four things the page keeps in the browser: whether the panel was
+// The only five things the page keeps in the browser: whether the panel was
 // left folded, how many days the calendar was last set to show, whether it
-// was told not to scroll inside itself, and which folders were left folded.
+// was told not to scroll inside itself, which folders were left folded, and
+// whether the folders were hidden from the task table.
 const PANEL_KEY = "olive.panel";
+const FOLDERS_KEY = "olive.folders";
 const DAYS_KEY = "olive.days";
 const SCROLL_KEY = "olive.scroll";
 // Folder ids are a user's own, so whose they are is part of the key: two
@@ -103,6 +107,23 @@ function scrollAtStart(): boolean {
     return window.localStorage.getItem(SCROLL_KEY) !== "off";
   } catch {
     return true;
+  }
+}
+
+// Whether the task table lists the tasks by folder, as it does until told not to.
+function foldersShownAtStart(): boolean {
+  try {
+    return window.localStorage.getItem(FOLDERS_KEY) !== "hidden";
+  } catch {
+    return true;
+  }
+}
+
+function keepFoldersShown(shown: boolean) {
+  try {
+    window.localStorage.setItem(FOLDERS_KEY, shown ? "shown" : "hidden");
+  } catch {
+    // Not kept: the next visit shows them again.
   }
 }
 
@@ -246,6 +267,14 @@ export default function App({ loginError }: { loginError?: string }) {
   const queryOf = (id: string) => queries[id] ?? "";
   const searchFor = (id: string) => (value: string) => setQueries((current) => ({ ...current, [id]: value }));
   const searching = queryOf("tasks").trim() !== "";
+  // Whether the tasks are listed by folder; hidden, the table looks as it did
+  // before there were folders, and every task stays in its own.
+  const [foldersShown, setFoldersShown] = useState(foldersShownAtStart);
+  const showFolders = (shown: boolean) => {
+    setFoldersShown(shown);
+    keepFoldersShown(shown);
+  };
+  const withFolders = foldersShown && folders.length > 0;
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
   const solvedFacts = solved ? solveFacts(solved) : "";
@@ -566,16 +595,27 @@ export default function App({ loginError }: { loginError?: string }) {
                   <p className="muted hint">
                     The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
-                    choose.{folders.length > 0 && " Drag a task by its number onto a folder to move it there."}
+                    choose.{withFolders && " Drag a task by its number onto a folder to move it there."}
                   </p>
                   {(tasks.length > 0 || folders.length > 0) && (
                     <SearchField
-                      label={folders.length > 0 ? "Search tasks and folders" : "Search tasks"}
+                      label={withFolders ? "Search tasks and folders" : "Search tasks"}
                       value={queryOf("tasks")}
                       onChange={searchFor("tasks")}
                     />
                   )}
-                  {folders.length > 0 && (
+                  {(folders.length > 0 || !foldersShown) && (
+                    <button
+                      type="button"
+                      aria-pressed={!foldersShown}
+                      title={foldersShown ? "List the tasks without their folders" : "List the tasks by folder again"}
+                      onClick={() => showFolders(!foldersShown)}
+                    >
+                      {foldersShown ? <NoFolders /> : <Folders />}
+                      {foldersShown ? "Hide folders" : "Show folders"}
+                    </button>
+                  )}
+                  {withFolders && (
                     <button
                       type="button"
                       disabled={searching}
@@ -586,19 +626,21 @@ export default function App({ loginError }: { loginError?: string }) {
                       {anyOpen ? "Fold all" : "Unfold all"}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    disabled={folders.length >= (folderLimits.max_items ?? Infinity)}
-                    title={
-                      folders.length >= (folderLimits.max_items ?? Infinity)
-                        ? `You have reached the limit of ${folderLimits.max_items} folders.`
-                        : undefined
-                    }
-                    onClick={() => setNaming({ folder: null })}
-                  >
-                    <Plus />
-                    New folder
-                  </button>
+                  {foldersShown && (
+                    <button
+                      type="button"
+                      disabled={folders.length >= (folderLimits.max_items ?? Infinity)}
+                      title={
+                        folders.length >= (folderLimits.max_items ?? Infinity)
+                          ? `You have reached the limit of ${folderLimits.max_items} folders.`
+                          : undefined
+                      }
+                      onClick={() => setNaming({ folder: null })}
+                    >
+                      <Plus />
+                      New folder
+                    </button>
+                  )}
                 </div>
                 <Table
                   config={TASKS}
@@ -609,6 +651,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   reload={tasksReload}
                   folding={[folded, setFolded]}
                   query={queryOf("tasks")}
+                  groupsShown={foldersShown}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
                   )}

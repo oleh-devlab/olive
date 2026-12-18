@@ -144,6 +144,19 @@ export const Plus = () => (
   </Icon>
 );
 
+export const Folders = () => (
+  <Icon>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  </Icon>
+);
+
+export const NoFolders = () => (
+  <Icon>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <path d="m3 3 18 18" />
+  </Icon>
+);
+
 export const Search = () => (
   <Icon className="search-icon">
     <circle cx="11" cy="11" r="7" />

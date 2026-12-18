@@ -14,6 +14,9 @@ export interface Context {
   defaults: Defaults;
   // What a table groups its items into, such as the tasks' folders; none if it does not.
   groups: Item[];
+  // False while the groups are hidden from view: the page as if there were
+  // none, though every item stays in its own.
+  groupsShown?: boolean;
 }
 
 // What a cell shows: its text, or that and more -- a badge, say -- with a class
@@ -159,7 +162,7 @@ export function withGroupPicker<T extends Item>(column: Column<T>, grouping: Gro
       );
     },
     edit: (draft, set, context, autoFocus) =>
-      context.groups.length ? (
+      context.groups.length && context.groupsShown !== false ? (
         <span className="with-group">
           {column.edit(draft, set, context, autoFocus)}
           <select
