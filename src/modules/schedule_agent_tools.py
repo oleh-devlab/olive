@@ -1,5 +1,7 @@
 import functools
 import inspect
+import types
+import typing
 
 import settings
 
@@ -18,10 +20,40 @@ from modules.schedule_validators import (
 MAX_SCHEDULE_LINES = 60
 
 
+def _whole(hint: object) -> str | None:
+    """Whether a parameter takes a whole number ("one") or a list of them ("list"), as its type hint says."""
+    if hint is int:
+        return "one"
+    if typing.get_origin(hint) is list and typing.get_args(hint) == (int,):
+        return "list"
+    if typing.get_origin(hint) in (typing.Union, types.UnionType):
+        found = {_whole(arg) for arg in typing.get_args(hint) if arg is not type(None)}
+        return found.pop() if len(found) == 1 else None
+    return None
+
+
+def _as_whole(value: object, shape: str | None) -> object:
+    def one(v: object) -> object:
+        return int(v) if isinstance(v, float) and v.is_integer() else v
+
+    if shape == "one":
+        return one(value)
+    if shape == "list" and isinstance(value, list):
+        return [one(v) for v in value]
+    return value
+
+
 def log_tool(modifies_schedule=False):
     def decorator(func):
         is_async = inspect.iscoroutinefunction(func)
         sig = inspect.signature(func)
+        # The model's arguments come as JSON, which may spell a whole number
+        # 5.0; the provider takes a whole number only as one, so the tool
+        # reads it as the 5 its signature asks for.
+        wholes = {name: _whole(hint) for name, hint in typing.get_type_hints(func).items()}
+
+        def _read(kwargs):
+            return {key: _as_whole(value, wholes.get(key)) for key, value in kwargs.items()}
 
         def _log_call(self_obj, args, kwargs):
             bound_args = sig.bind(self_obj, *args, **kwargs)
@@ -44,6 +76,7 @@ def log_tool(modifies_schedule=False):
 
             @functools.wraps(func)
             async def async_wrapper(self, *args, **kwargs):
+                kwargs = _read(kwargs)
                 _log_call(self, args, kwargs)
                 return await func(self, *args, **kwargs)
 
@@ -52,6 +85,7 @@ def log_tool(modifies_schedule=False):
 
             @functools.wraps(func)
             def sync_wrapper(self, *args, **kwargs):
+                kwargs = _read(kwargs)
                 _log_call(self, args, kwargs)
                 return func(self, *args, **kwargs)
 

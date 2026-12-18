@@ -461,7 +461,12 @@ def resolve_block_bounds(
 
 
 def _dependencies(data: dict, list_key: str, ids: object, own_id: int | None) -> list[int]:
-    """What an item waits for: items of its own kind that are there, not itself, each named once."""
+    """
+    What an item waits for: items of its own kind that are there, not itself
+    nor waiting for it, each named once. A loop of items waiting for each other
+    has none that can go first, so the solver leaves every one of them out,
+    and the user is told only that they did not fit.
+    """
     if ids is None:
         return []
     if not isinstance(ids, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
@@ -472,6 +477,18 @@ def _dependencies(data: dict, list_key: str, ids: object, own_id: int | None) ->
     known = {item.get("id") for item in data.get(list_key, [])}
     if missing := [str(i) for i in ids if i not in known]:
         raise ScheduleValidationError(f"The following dependency IDs do not exist: {', '.join(missing)}")
+    if own_id is not None:
+        waits_for = {item.get("id"): item.get("depends_on") or [] for item in data.get(list_key, [])}
+        for first in ids:
+            seen, pending = set(), [first]
+            while pending:
+                if (current := pending.pop()) == own_id:
+                    raise ScheduleValidationError(
+                        f"ID {first} already waits for ID {own_id}: depending on it would make a loop."
+                    )
+                if current not in seen:
+                    seen.add(current)
+                    pending.extend(waits_for.get(current, []))
     return ids
 
 
@@ -559,6 +576,13 @@ def _settle_routine(data: dict, fields: dict, before: dict | None) -> dict:
     if _changed(f, before, "repeat", "weekdays"):
         if f["repeat"] not in ROUTINE_REPEATS:
             raise ScheduleValidationError("Repeat must be 'daily' or 'weekly'.")
+        # Days named alone make a routine weekly, as they do a block; named
+        # beside another repeat, they would be dropped without a word.
+        if f["weekdays"] and f["repeat"] != "weekly" and _changed(f, before, "weekdays"):
+            if before is not None and not _changed(f, before, "repeat"):
+                f["repeat"] = "weekly"
+            else:
+                raise ScheduleValidationError(f"Weekdays only apply to weekly routines, not '{f['repeat']}' ones.")
         f["weekdays"] = validate_weekdays(f["weekdays"], "routines") if f["repeat"] == "weekly" else None
     if _changed(f, before, "depends_on"):
         f["depends_on"] = _dependencies(data, "routines", f["depends_on"], f["id"])
@@ -858,11 +882,6 @@ def read_fields(kind: str, row: object, before: object | None = None) -> dict:
     )
 
 
-def new_fields(kind: str, row: object) -> dict:
-    """A new item's fields from its stored shape, with what it leaves out at its default."""
-    return {**_NEW[kind](), **read_fields(kind, row)}
-
-
 KINDS: dict[str, _Kind] = {
     "task": _Kind(
         "Task", "tasks", "tasks", "last_task_id", Task, task_to_dict, _dict_to_task, _settle_task, max_tasks_per_user
@@ -944,6 +963,13 @@ class ScheduleProvider:
             return _set_aside(filepath, e)
         if not isinstance(data, dict):
             return _set_aside(filepath, f"a JSON {type(data).__name__}, not an object")
+        # A block stored before blocks had ids is given one as it is read, the
+        # same one every read until a write keeps it: readers never write, and
+        # some read off the event loop, as the solver does.
+        block = KINDS["time_block"]
+        for stored in data.get(block.list_key, []):
+            if isinstance(stored, dict) and not stored.get("id"):
+                stored["id"] = self._next_id(data, block)
         return data
 
     def _save_data(self, user_id: int, data: dict):
@@ -954,9 +980,15 @@ class ScheduleProvider:
         places, so the last solve stays good -- and a solve under way is not
         stopped for it.
         """
-        before = _solver_inputs(self._load_data(user_id))
+        on_disk = self._load_data(user_id)
+        # Every write keeps the marks of the ids given out, whatever it changes:
+        # one removing the newest item of a file written before there were
+        # marks -- or putting back an older file, as an undo does -- would
+        # otherwise hand that item's id to the next one made.
+        marks = {kind.mark_key: max(_last_id(on_disk, kind), _last_id(data, kind)) for kind in KINDS.values()}
+        data = {**data, **{key: mark for key, mark in marks.items() if mark}}
         write_json(get_schedule_file(user_id), data, indent=4, ensure_ascii=False)
-        if _solver_inputs(data) != before:
+        if _solver_inputs(data) != _solver_inputs(on_disk):
             _data_changed(user_id)
 
     channels = channels_registry
@@ -1026,10 +1058,7 @@ class ScheduleProvider:
     def restore_backup(self, user_id: int, backup: dict):
         # The items made since the backup are gone again, but their ids were
         # given out -- a page, a timer or a conversation may still hold one --
-        # so the marks of the ids given out are not wound back with the rest.
-        current = self._load_data(user_id)
-        marks = {kind.mark_key: max(_last_id(backup, kind), _last_id(current, kind)) for kind in KINDS.values()}
-        backup = {**backup, **{key: mark for key, mark in marks.items() if mark}}
+        # and `_save_data` does not wind their marks back with the rest.
         self._save_data(user_id, backup)
 
     @staticmethod
@@ -1048,11 +1077,17 @@ class ScheduleProvider:
         """
         A new item of a kind from its fields, kept to every rule its kind
         has (see `_settle_*`) and given an id of its own. Every way an item
-        is made goes through here.
+        is made goes through here. A field left out is at its default
+        (`_NEW`), and none is handed to the item's class before the rules
+        have read it: the solver's own dataclasses judge what they are given
+        in words of their own, and a rule of ours should be the one to answer.
         """
         what = KINDS[kind]
+        fields = {**_NEW[kind](), **fields, "id": None}
+        if unknown := sorted(fields.keys() - {f.name for f in dataclasses.fields(what.cls) if f.init}):
+            raise ScheduleValidationError(f"{what.noun} has no field {', '.join(map(repr, unknown))}.")
         data = self._load_data(user_id)
-        fields = what.settle(data, {**fields, "id": None}, None)
+        fields = what.settle(data, fields, None)
 
         # Held here rather than by each caller: `/task add`, the agent and the
         # web editor all add through this, and the agent used to skip it.
@@ -1113,16 +1148,14 @@ class ScheduleProvider:
         return item
 
     def get(self, user_id: int, kind: str, item_id: int) -> object | None:
-        if kind == "time_block":
-            return self.get_time_block(user_id, item_id)
         what = KINDS[kind]
         for stored in self._load_data(user_id).get(what.list_key, []):
             if stored.get("id") == item_id:
                 return what.from_dict(stored)
         return None
 
-    def add_task(self, user_id: int, task: Task) -> int:
-        return self.create(user_id, "task", _fields_of(task)).id
+    def add_task(self, user_id: int, fields: dict) -> int:
+        return self.create(user_id, "task", fields).id
 
     def update_task(self, user_id: int, task_id: int, changes: dict, base: dict | None = None) -> Task:
         return self.update(user_id, "task", task_id, changes, base)
@@ -1199,8 +1232,8 @@ class ScheduleProvider:
         self._save_data(user_id, data)
         return is_completed, remaining
 
-    def add_folder(self, user_id: int, folder: Folder) -> int:
-        return self.create(user_id, "folder", {"name": folder.name}).id
+    def add_folder(self, user_id: int, name: str) -> int:
+        return self.create(user_id, "folder", {"name": name}).id
 
     def update_folder(self, user_id: int, folder_id: int, changes: dict, base: dict | None = None) -> Folder:
         return self.update(user_id, "folder", folder_id, changes, base)
@@ -1230,31 +1263,16 @@ class ScheduleProvider:
         self._save_data(user_id, data)
         return True
 
-    def add_time_block(self, user_id: int, block: TimeBlock) -> int:
-        return self.create(user_id, "time_block", _fields_of(block)).id
+    def add_time_block(self, user_id: int, fields: dict) -> int:
+        return self.create(user_id, "time_block", fields).id
 
     def update_time_block(self, user_id: int, block_id: int, changes: dict, base: dict | None = None) -> TimeBlock:
         return self.update(user_id, "time_block", block_id, changes, base)
 
     def list_time_blocks(self, user_id: int) -> list[TimeBlock]:
-        data = self._load_data(user_id)
-        blocks = data.get("time_blocks", [])
-
-        # A block stored before blocks had ids is given one.
-        changed = False
-        for b in blocks:
-            if not b.get("id"):
-                b["id"] = self._next_id(data, KINDS["time_block"])
-                changed = True
-
-        if changed:
-            self._save_data(user_id, data)
-
-        return [_dict_to_timeblock(b) for b in blocks]
+        return [_dict_to_timeblock(b) for b in self._load_data(user_id).get("time_blocks", [])]
 
     def get_time_block(self, user_id: int, block_id: int) -> TimeBlock | None:
-        # Through list_time_blocks rather than the raw dicts, so a legacy block
-        # that has just been given an id can be found by it.
         for block in self.list_time_blocks(user_id):
             if block.id == block_id:
                 return block
@@ -1273,8 +1291,8 @@ class ScheduleProvider:
 
         return False
 
-    def add_routine(self, user_id: int, routine: Routine) -> int:
-        return self.create(user_id, "routine", _fields_of(routine)).id
+    def add_routine(self, user_id: int, fields: dict) -> int:
+        return self.create(user_id, "routine", fields).id
 
     def update_routine(self, user_id: int, routine_id: int, changes: dict, base: dict | None = None) -> Routine:
         return self.update(user_id, "routine", routine_id, changes, base)

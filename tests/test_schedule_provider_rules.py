@@ -35,24 +35,29 @@ from modules.schedule_exceptions import (  # noqa: E402
     ScheduleLimitError,
     ScheduleValidationError,
 )
-from modules.schedule_models import SOLVER_TASK_FIELDS, Folder, Routine, Task, TimeBlock  # noqa: E402
+from modules.schedule_models import SOLVER_TASK_FIELDS, Task  # noqa: E402
+from scripts.migrate_task_shortest_session import migrate_data_dir  # noqa: E402
 
 USER = 42
 
 
-def task(name: str = "Read", minutes: int = 30) -> Task:
-    return Task(name=name, duration=datetime.timedelta(minutes=minutes))
+def task(name: str = "Read", minutes: int = 30) -> dict:
+    return {"name": name, "duration": datetime.timedelta(minutes=minutes)}
 
 
-def routine(name: str = "Stretch") -> Routine:
-    return Routine(
-        name=name, type="fixed", repeat="daily", duration=datetime.timedelta(minutes=10), time=datetime.time(7, 0)
-    )
+def routine(name: str = "Stretch") -> dict:
+    return {
+        "name": name,
+        "type": "fixed",
+        "repeat": "daily",
+        "duration": datetime.timedelta(minutes=10),
+        "time": datetime.time(7, 0),
+    }
 
 
-def block(hour: int = 9) -> TimeBlock:
+def block(hour: int = 9) -> dict:
     start = datetime.datetime(2026, 10, 20, hour, 0)
-    return TimeBlock(start=start, end=start + datetime.timedelta(hours=1), daily=False)
+    return {"start": start, "end": start + datetime.timedelta(hours=1), "daily": False}
 
 
 class ProviderTestCase(unittest.TestCase):
@@ -242,11 +247,11 @@ class TestFolders(ProviderTestCase):
     """A folder groups tasks for the person keeping them; every way into the data keeps it."""
 
     def folder(self, name: str = "Work") -> int:
-        return self.provider.add_folder(USER, Folder(name=name))
+        return self.provider.add_folder(USER, name)
 
     def filed(self, folder_id: int, name: str = "Read", minutes: int = 30) -> int:
         new = task(name, minutes)
-        new.folder_id = folder_id
+        new["folder_id"] = folder_id
         return self.provider.add_task(USER, new)
 
     def test_a_task_is_stored_in_its_folder(self):
@@ -322,7 +327,7 @@ class TestFolders(ProviderTestCase):
 
     def test_a_name_is_stored_and_compared_clean(self):
         # " work " beside "Work" would read as the same folder twice.
-        work = self.provider.add_folder(USER, Folder(name="  Deep\twork \n"))
+        work = self.provider.add_folder(USER, "  Deep\twork \n")
         self.assertEqual(self.provider.get_folder(USER, work).name, "Deep work")
 
         with self.assertRaises(ScheduleValidationError):
@@ -374,10 +379,8 @@ class TestFolders(ProviderTestCase):
         self.provider.remove_folder(USER, home)
         self.assertNotEqual(self.folder("Garden"), home)
 
-        refused = Folder(name="Garden")
         with self.assertRaises(ScheduleValidationError):
-            self.provider.add_folder(USER, refused)
-        self.assertIsNone(refused.id)
+            self.provider.add_folder(USER, "Garden")
 
     def test_nor_once_a_backup_is_put_back(self):
         # The agent's revert puts the whole file back; a folder made since is
@@ -490,6 +493,42 @@ class TestOneWayIn(ProviderTestCase):
         self.assertEqual((stored.name, stored.priority), ("Read more", 3))
 
 
+class TestWhatIsTyped(ProviderTestCase):
+    """What a command or the agent typed is judged by the provider's rules, in its words."""
+
+    def test_sessions_that_do_not_fit_are_refused_by_the_provider(self):
+        # Not by the solver's dataclass, built before any rule of ours could
+        # answer, in words of its own.
+        with self.assertRaises(ScheduleValidationError) as caught:
+            ScheduleAgentTools(USER).add_task("Write", 60, max_chunk_duration_min=20, min_chunk_duration_min=30)
+        self.assertIn("The shortest session cannot be longer than the longest", str(caught.exception))
+        self.assertEqual(self.provider.list_tasks(USER), [])
+
+    def test_a_field_an_item_does_not_have_is_refused(self):
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.add_task(USER, {**task(), "colour": "red"})
+
+    def test_a_whole_number_the_model_spells_as_a_fraction_is_read_whole(self):
+        ScheduleAgentTools(USER).add_task("Write", 30.0, priority=5.0)
+        stored = self.provider.list_tasks(USER)[0]
+        self.assertEqual((stored.duration, stored.priority), (datetime.timedelta(minutes=30), 5))
+        with self.assertRaises(ScheduleValidationError):
+            ScheduleAgentTools(USER).add_task("Write", 30, priority=5.5)
+
+    def test_days_named_alone_make_a_routine_weekly(self):
+        routine_id = self.provider.add_routine(USER, routine())
+        ScheduleAgentTools(USER).edit_routine(routine_id, weekdays=[0, 2])
+        edited = self.provider.get_routine(USER, routine_id)
+        self.assertEqual((edited.repeat, edited.weekdays), ("weekly", [0, 2]))
+
+    def test_days_named_beside_another_repeat_are_refused(self):
+        routine_id = self.provider.add_routine(USER, {**routine(), "repeat": "weekly", "weekdays": [1]})
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.update_routine(USER, routine_id, {"repeat": "daily", "weekdays": [0, 2]})
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.add_routine(USER, {**routine(), "weekdays": [0]})
+
+
 class TestIdsAreNeverGivenTwice(ProviderTestCase):
     """A number a page, a timer or a conversation still holds must never come to name another item."""
 
@@ -517,25 +556,104 @@ class TestIdsAreNeverGivenTwice(ProviderTestCase):
         self.assertEqual(self.provider.list_tasks(USER), [])
         self.assertEqual(self.provider.add_task(USER, task()), made + 1)
 
+    def file(self, data: dict):
+        schedule_provider.write_json(schedule_provider.get_schedule_file(USER), data)
+
+    def test_nor_in_a_file_written_before_ids_were_marked(self):
+        # Such a file knows only the ids its items still have: the first write
+        # that takes the newest away must mark it, whatever that write is.
+        self.file({"tasks": [{"id": 1, "name": "A", "duration": 30}, {"id": 2, "name": "B", "duration": 30}]})
+        self.provider.remove_task(USER, 2)
+        self.assertEqual(self.provider.add_task(USER, task()), 3)
+
+        self.file({"tasks": [], "completed_tasks": [{"id": 4, "name": "Done", "duration": 0}]})
+        self.provider.clear_completed_tasks(USER)
+        self.assertEqual(self.provider.add_task(USER, task()), 5)
+
+    def test_a_block_stored_without_an_id_gets_one_on_reading_and_keeps_it(self):
+        start = datetime.datetime(2026, 10, 20, 9, 0).isoformat()
+        self.file({"last_time_block_id": 3, "time_blocks": [{"start": start, "end": start, "repeat": "daily"}]})
+        path = schedule_provider.get_schedule_file(USER)
+        on_disk = path.read_bytes()
+        revision = schedule_provider.data_revision(USER)
+
+        # Read from the solver's thread too: a read writes nothing, and moves nothing.
+        ids = {block.id for _ in range(2) for block in self.provider.list_time_blocks(USER)}
+        self.assertEqual(ids, {4})
+        self.assertEqual(path.read_bytes(), on_disk)
+        self.assertEqual(schedule_provider.data_revision(USER), revision)
+
+        self.provider.update_time_block(USER, 4, {"name": "Sleep"})
+        self.assertEqual(self.provider.add_time_block(USER, block()), 5)
+        self.assertEqual([b.id for b in self.provider.list_time_blocks(USER)], [4, 5])
+
+
+class TestDependencies(ProviderTestCase):
+    """What an item waits for is an item that can go first: a loop has none, and the solver drops all of it."""
+
+    def test_a_loop_of_tasks_is_refused(self):
+        first = self.provider.add_task(USER, task("A"))
+        second = self.provider.add_task(USER, {**task("B"), "depends_on": [first]})
+        third = self.provider.add_task(USER, {**task("C"), "depends_on": [second]})
+        with self.assertRaises(ScheduleValidationError) as caught:
+            self.provider.update_task(USER, first, {"depends_on": [third]})
+        self.assertIn("loop", str(caught.exception))
+        self.assertEqual(self.provider.get_task(USER, first).depends_on, [])
+
+    def test_a_loop_of_routines_is_refused(self):
+        first = self.provider.add_routine(USER, routine("A"))
+        second = self.provider.add_routine(USER, {**routine("B"), "depends_on": [first]})
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.update_routine(USER, first, {"depends_on": [second]})
+
+    def test_waiting_on_the_same_item_two_ways_is_no_loop(self):
+        first = self.provider.add_task(USER, task("A"))
+        second = self.provider.add_task(USER, {**task("B"), "depends_on": [first]})
+        third = self.provider.add_task(USER, task("C"))
+        self.provider.update_task(USER, third, {"depends_on": [first, second]})
+        self.assertEqual(self.provider.get_task(USER, third).depends_on, [first, second])
+
 
 class TestTheShortestSession(ProviderTestCase):
     """Stored as the user said it -- none is the bot's choice -- and worked out as the task is solved."""
+
+    def test_one_the_bot_once_stored_is_left_to_it_again(self):
+        # Files written before kept the bot's own 15 beside what users typed.
+        long, typed = (
+            {"name": name, "duration": 120, "max_chunk_duration": 45, "min_chunk_duration": shortest}
+            for name, shortest in (("Long", 15), ("Typed", 30))
+        )
+        schedule_provider.write_json(
+            schedule_provider.get_schedule_file(USER), {"tasks": [{"id": 1, **long}, {"id": 2, **typed}]}
+        )
+        directory = schedule_provider.get_schedule_file(USER).parent
+
+        self.assertEqual(migrate_data_dir(directory), (1, 1))
+        self.assertIsNone(self.provider.get_task(USER, 1).min_chunk_duration)
+        self.assertEqual(self.provider.get_task(USER, 2).min_chunk_duration, datetime.timedelta(minutes=30))
+        self.provider.update_task(USER, 1, {"max_chunk_duration": datetime.timedelta(minutes=10)})
+        self.assertEqual(self.solved(1), datetime.timedelta(minutes=10))
+        self.assertEqual(migrate_data_dir(directory), (0, 0))
 
     def solved(self, task_id: int) -> datetime.timedelta | None:
         return schedule_provider.solver_task(self.provider.get_task(USER, task_id)).min_chunk_duration
 
     def test_left_to_the_bot_a_task_longer_than_a_session_may_be_cut(self):
-        long = Task(
-            name="Write", duration=datetime.timedelta(minutes=120), max_chunk_duration=datetime.timedelta(minutes=45)
-        )
+        long = {
+            "name": "Write",
+            "duration": datetime.timedelta(minutes=120),
+            "max_chunk_duration": datetime.timedelta(minutes=45),
+        }
         task_id = self.provider.add_task(USER, long)
         self.assertIsNone(self.provider.get_task(USER, task_id).min_chunk_duration)
         self.assertEqual(self.solved(task_id), datetime.timedelta(minutes=15))
 
     def test_a_task_lengthened_later_is_split_as_one_made_long(self):
-        short = Task(
-            name="Write", duration=datetime.timedelta(minutes=30), max_chunk_duration=datetime.timedelta(minutes=45)
-        )
+        short = {
+            "name": "Write",
+            "duration": datetime.timedelta(minutes=30),
+            "max_chunk_duration": datetime.timedelta(minutes=45),
+        }
         task_id = self.provider.add_task(USER, short)
         self.assertIsNone(self.solved(task_id))  # one session, kept whole
 
@@ -544,14 +662,14 @@ class TestTheShortestSession(ProviderTestCase):
         self.assertEqual(self.solved(task_id), datetime.timedelta(minutes=15))
 
     def test_what_the_user_set_is_what_is_solved(self):
-        kept = Task(
-            name="Write",
-            duration=datetime.timedelta(minutes=120),
-            max_chunk_duration=datetime.timedelta(minutes=45),
-            min_chunk_duration=datetime.timedelta(minutes=30),
-        )
+        kept = {
+            "name": "Write",
+            "duration": datetime.timedelta(minutes=120),
+            "max_chunk_duration": datetime.timedelta(minutes=45),
+            "min_chunk_duration": datetime.timedelta(minutes=30),
+        }
         self.assertEqual(self.solved(self.provider.add_task(USER, kept)), datetime.timedelta(minutes=30))
-        whole = Task(name="Write", duration=datetime.timedelta(minutes=120), max_chunk_duration=None)
+        whole = {"name": "Write", "duration": datetime.timedelta(minutes=120), "max_chunk_duration": None}
         self.assertIsNone(self.solved(self.provider.add_task(USER, whole)))
 
 
@@ -612,7 +730,7 @@ class TestWhatMovesTheRevision(ProviderTestCase):
         task_id = self.provider.add_task(USER, task())
 
         def make_folder():
-            self.folder_id = self.provider.add_folder(USER, Folder(name="Work"))
+            self.folder_id = self.provider.add_folder(USER, "Work")
 
         self.assert_moves(make_folder, moves=False)
         self.assert_moves(lambda: self.provider.update_folder(USER, self.folder_id, {"name": "Job"}), moves=False)
@@ -635,7 +753,7 @@ class TestWhatMovesTheRevision(ProviderTestCase):
     def test_every_field_the_solver_reads_is_one_a_stored_task_has(self):
         # The revision reads a stored task by the solver's field names: a field
         # stored under another name would change the schedule unnoticed.
-        stored = schedule_provider.task_to_dict(task())
+        stored = schedule_provider.task_to_dict(Task(**task()))
         for name in SOLVER_TASK_FIELDS:
             with self.subTest(name):
                 self.assertIn(name, stored)

@@ -2,26 +2,24 @@
 What is typed into a slash command or handed to the agent, read into an item's
 fields -- and nothing more. What those fields may hold is the provider's to
 say, for every way an item is made or changed (`ScheduleProvider.create`,
-`update`); what is checked here is only what cannot be read at all.
+`update`); what is checked here is only what cannot be read at all. So a new
+item is read into its fields too, never into the solver's dataclass: that
+judges what it is given as it is built, before a rule of ours could.
 """
 
 import datetime
 
-import settings
-
 from core.time_utils import tz
 from modules.schedule_exceptions import ScheduleValidationError
-from modules.schedule_models import REPEAT_ONCE, Routine, Task, TimeBlock, clean_text
-from modules.schedule_provider import block_recurrence, resolve_block_bounds, validate_weekdays
+from modules.schedule_models import REPEAT_ONCE, TimeBlock
+from modules.schedule_provider import block_recurrence
 
 __all__ = [
-    "block_recurrence",
     "parse_date",
     "parse_deadline",
     "parse_depends_on",
     "parse_time",
     "parse_timeblock_bound",
-    "resolve_block_bounds",
     "session_minutes",
     "validate_routine_creation_data",
     "validate_routine_update_data",
@@ -30,7 +28,6 @@ __all__ = [
     "validate_task_update_data",
     "validate_timeblock_creation_data",
     "validate_timeblock_update_data",
-    "validate_weekdays",
 ]
 
 
@@ -81,33 +78,36 @@ def session_minutes(minutes: int | None) -> datetime.timedelta | None:
     return datetime.timedelta(minutes=minutes) if minutes else None
 
 
+def _given(**fields) -> dict:
+    """The fields that were given: one left out is at the provider's default (`create`)."""
+    return {key: value for key, value in fields.items() if value is not None}
+
+
 def validate_task_creation_data(
     name: str,
     duration_min: int,
     description: str = "",
-    priority: int = getattr(settings, "schedule_default_priority", 1),
-    max_chunk_duration_min: int = getattr(settings, "schedule_default_max_chunk_min", 45),
-    break_duration_min: int = getattr(settings, "schedule_default_break_min", 15),
+    priority: int | None = None,
+    max_chunk_duration_min: int | None = None,
+    break_duration_min: int | None = None,
     min_chunk_duration_min: int | None = None,
     deadline: str | None = None,
     depends_on: str | None = None,
-) -> Task:
-    # The one rule checked here: a task of no length cannot be made at all.
-    if duration_min <= 0:
-        raise ScheduleValidationError("Task duration must be greater than 0.")
-
-    return Task(
-        id=0,
-        name=clean_text(name),
+) -> dict:
+    """A new task's fields. A longest session of 0 is none -- the task in one piece -- which is said, not left out."""
+    fields = _given(
+        name=name,
         duration=datetime.timedelta(minutes=duration_min),
-        description=clean_text(description),
+        description=description,
         depends_on=parse_depends_on(depends_on),
         deadline=parse_deadline(deadline),
         priority=priority,
-        max_chunk_duration=session_minutes(max_chunk_duration_min),
-        break_duration=datetime.timedelta(minutes=break_duration_min),
+        break_duration=datetime.timedelta(minutes=break_duration_min) if break_duration_min is not None else None,
         min_chunk_duration=session_minutes(min_chunk_duration_min),
     )
+    if max_chunk_duration_min is not None:
+        fields["max_chunk_duration"] = session_minutes(max_chunk_duration_min)
+    return fields
 
 
 def parse_timeblock_bound(time_str: str, anchor: datetime.datetime) -> datetime.datetime:
@@ -140,19 +140,19 @@ def validate_timeblock_creation_data(
     repeat: str = REPEAT_ONCE,
     name: str = "",
     weekdays: list[int] | None = None,
-) -> TimeBlock:
+) -> dict:
     # Read before the bounds, which report everything they cannot read as
     # "invalid time format" -- which a bad weekday is not.
     recurrence = block_recurrence(repeat, weekdays)
 
     # One clock reading for both bounds: taken twice, a pair given as bare times
     # could straddle midnight and land on two different dates.
+    # An end before the start is the provider's to read, as a night or as a
+    # mistake, whoever gives it.
     now = datetime.datetime.now(tz)
-    start_dt, end_dt = resolve_block_bounds(
-        parse_timeblock_bound(start_time_str, now), parse_timeblock_bound(end_time_str, now)
-    )
+    start_dt, end_dt = parse_timeblock_bound(start_time_str, now), parse_timeblock_bound(end_time_str, now)
 
-    return TimeBlock(start=start_dt, end=end_dt, name=name, **recurrence)
+    return {"start": start_dt, "end": end_dt, "name": name, **recurrence}
 
 
 def validate_timeblock_update_data(
@@ -173,15 +173,15 @@ def validate_timeblock_update_data(
     updates: dict = {}
 
     if name is not None:
-        updates["name"] = clean_text(name)
+        updates["name"] = name
 
     # Days named alone make a block weekly, and a weekly one keeps its days.
     updates |= block_recurrence(repeat, weekdays, block)
 
-    if start_time_str is not None or end_time_str is not None:
-        start_dt = parse_timeblock_bound(start_time_str, block.start) if start_time_str is not None else block.start
-        end_dt = parse_timeblock_bound(end_time_str, block.end) if end_time_str is not None else block.end
-        updates["start"], updates["end"] = resolve_block_bounds(start_dt, end_dt)
+    if start_time_str is not None:
+        updates["start"] = parse_timeblock_bound(start_time_str, block.start)
+    if end_time_str is not None:
+        updates["end"] = parse_timeblock_bound(end_time_str, block.end)
 
     return updates
 
@@ -201,13 +201,13 @@ def validate_task_update_data(
     updates = {}
 
     if name:
-        updates["name"] = clean_text(name)
+        updates["name"] = name
 
     if duration_min is not None:
         updates["duration"] = datetime.timedelta(minutes=duration_min)
 
     if description is not None and description.strip():
-        updates["description"] = clean_text(description)
+        updates["description"] = description
 
     if priority is not None:
         updates["priority"] = priority
@@ -248,12 +248,13 @@ def validate_routine_creation_data(
     time_str: str | None = None,
     deadline_time_str: str | None = None,
     weekdays: list[int] | None = None,
-    priority: int = getattr(settings, "schedule_default_priority", 1),
-    break_duration_min: int = getattr(settings, "schedule_default_break_min", 15),
+    priority: int | None = None,
+    break_duration_min: int | None = None,
     depends_on: str | None = None,
-) -> Routine:
-    return Routine(
-        name=clean_text(name),
+) -> dict:
+    """A new routine's fields. Both times are read; the provider keeps the one its type uses."""
+    return _given(
+        name=name,
         type=routine_type,
         repeat=repeat,
         duration=datetime.timedelta(minutes=duration_min),
@@ -261,7 +262,7 @@ def validate_routine_creation_data(
         deadline_time=parse_time(deadline_time_str),
         weekdays=weekdays,
         priority=priority,
-        break_duration=datetime.timedelta(minutes=break_duration_min),
+        break_duration=datetime.timedelta(minutes=break_duration_min) if break_duration_min is not None else None,
         depends_on=parse_depends_on(depends_on),
     )
 
@@ -282,7 +283,7 @@ def validate_routine_update_data(
     updates = {}
 
     if name:
-        updates["name"] = clean_text(name)
+        updates["name"] = name
     if routine_type:
         updates["type"] = routine_type
     if repeat:

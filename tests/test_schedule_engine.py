@@ -29,7 +29,7 @@ import modules.schedule_engine as engine  # noqa: E402
 from database.migrations import MigrationRunner  # noqa: E402
 from modules import schedule_provider, schedule_stats  # noqa: E402
 from modules.schedule_engine import format_skipped_routines, items_from_result  # noqa: E402
-from modules.schedule_models import SolvedSchedule, Task  # noqa: E402
+from modules.schedule_models import SolvedSchedule  # noqa: E402
 from tests.test_schedule_stats import FakeDatabase  # noqa: E402
 
 
@@ -323,7 +323,7 @@ class TestTheLastSolve(unittest.IsolatedAsyncioTestCase):
 
     def write(self, user_id: int = USER):
         """Change the user's data the way every caller does: through the provider."""
-        self.provider.add_task(user_id, Task(name="Read", duration=datetime.timedelta(minutes=30)))
+        self.provider.add_task(user_id, {"name": "Read", "duration": datetime.timedelta(minutes=30)})
 
     async def test_unchanged_data_is_answered_from_the_last_solve(self):
         first = await engine.get_solved_schedule(USER)

@@ -88,11 +88,11 @@ class TestSessions(unittest.TestCase):
         for typed in (None, 0):
             with self.subTest(typed=typed):
                 task = validate_task_creation_data("Write", 120, min_chunk_duration_min=typed)
-                self.assertIsNone(task.min_chunk_duration)
+                self.assertIsNone(task.get("min_chunk_duration"))
         self.assertEqual(validate_task_update_data(min_chunk_duration_min=0), {"min_chunk_duration": None})
 
     def test_a_longest_session_of_0_keeps_the_task_whole(self):
-        self.assertIsNone(validate_task_creation_data("Write", 120, max_chunk_duration_min=0).max_chunk_duration)
+        self.assertIsNone(validate_task_creation_data("Write", 120, max_chunk_duration_min=0)["max_chunk_duration"])
         self.assertEqual(validate_task_update_data(max_chunk_duration_min=0), {"max_chunk_duration": None})
 
 

@@ -59,7 +59,6 @@ from modules.schedule_provider import (
     max_routines_per_user,
     max_tasks_per_user,
     max_timeblocks_per_user,
-    new_fields,
     read_fields,
     routine_to_dict,
     task_to_dict,
@@ -517,7 +516,7 @@ class ScheduleWebApp:
         row = await self._json_body(request)
 
         with _as_http_errors():
-            item = self.provider.create(user_id, kind.kind, new_fields(kind.kind, row))
+            item = self.provider.create(user_id, kind.kind, read_fields(kind.kind, row))
 
         self._changed(user_id)
         return web.json_response(kind.to_dict(item), status=201)

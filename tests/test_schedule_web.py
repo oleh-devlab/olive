@@ -284,7 +284,7 @@ class TestTaskTable(WebTestCase):
         self.assertEqual(stored.deadline, datetime.datetime(2026, 10, 20, 15, 0, tzinfo=datetime.UTC))
 
     async def test_the_table_lists_only_the_signed_in_users_tasks(self):
-        other_task = schedule_provider._dict_to_task({"name": "Not yours", "duration": 30})
+        other_task = {"name": "Not yours", "duration": datetime.timedelta(minutes=30)}
         self.provider.add_task(OTHER_USER, other_task)
         await self.client.post("/api/tasks", json=row(name="Mine"))
         self.assertEqual([t["name"] for t in await self.tasks()], ["Mine"])
