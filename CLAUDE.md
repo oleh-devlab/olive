@@ -127,7 +127,7 @@ Nearly all user-facing text comes from `phrases.json`, keyed by guild id with a 
 
 ### LLM subsystem
 
-`modules/llm_client.py` wraps Google GenAI with a client pool keyed by role (`default`, `private` — separate API keys from `tokens.json`) and a rate limiter whose model list comes from `phrases.json` → `olive` → `models`, ordered best-to-cheapest. Persistent state lives in `llm_limits_state{role}.json` (CWD-relative, one file per role) and in the `llm_token_budgets` table — rows `default` and `private`, seeded by migration 2 and edited live with `/token_budget set`. `modules/schedule_agent.py` is an agentic loop over `ScheduleAgentTools` (capped at `MAX_ITERATIONS`, changes revertible for 15 minutes) using the `private` role.
+`modules/llm_client.py` wraps Google GenAI with a client pool keyed by role (`default`, `private` — separate API keys from `tokens.json`) and a rate limiter whose model list comes from `phrases.json` → `olive` → `models`, ordered best-to-cheapest. Persistent state lives in `llm_limits_state{role}.json` (CWD-relative, one file per role) and in the `llm_token_budgets` table — rows `default` and `private`, seeded by migration 2 and edited live with `/token_budget set`. `modules/schedule_agent.py` is an agentic loop over `ScheduleAgentTools` (capped at `MAX_ITERATIONS`, changes revertible for 15 minutes) using the `private` role. Its automatic revert, on cancel or at `MAX_ITERATIONS`, can erase what was changed meanwhile, and its debouncer is keyed by guild: see `docs/EN/known-issues.md` before relying on either.
 
 ## Conventions
 
@@ -135,3 +135,4 @@ Nearly all user-facing text comes from `phrases.json`, keyed by guild id with a 
 - Only the eternal message in a personal channel has a pager. A slash-command reply is a single message, and Discord refuses one over 2000 characters instead of truncating it — so anything whose length grows with the user's data has to be measured and trimmed, not hoped about (`inflation_replies.fit_into_message`).
 - `PERF203` (try/except inside a loop) is ignored in ruff config on purpose: per-item error isolation is intended.
 - Docs are bilingual, `docs/EN/` and `docs/UK/`; `docs/UK/architecture.md` is the fuller architecture write-up but predates the schedule/inflation subsystems.
+- A bug found and not fixed goes into `docs/EN/known-issues.md` and `docs/UK/known-issues.md` -- where it is, what a user sees, why, and what the fix should be -- and the commit that fixes it removes the entry.
