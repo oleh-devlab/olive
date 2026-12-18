@@ -680,7 +680,8 @@ tr.editing td.clash {
   margin-top: 3px;
   color: var(--warn);
   font-size: 0.8rem;
-  white-space: nowrap;
+  line-height: 1.25;
+  cursor: help;
 }
 
 /* A group's heading, such as a folder's: the row that folds it away. Its

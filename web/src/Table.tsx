@@ -107,6 +107,13 @@ export function Button(props: { icon: ReactNode; title: string; onClick: () => v
   );
 }
 
+// What a cell a save clashed in says when pointed at: the conflict, and what
+// either button does about it.
+const CLASH_TITLE =
+  "Conflict: this was changed from Discord, by the agent or in another tab while you were editing it. " +
+  "The field holds your value, and below it is the one saved now. " +
+  "Save to replace it with yours, or cancel to keep it.";
+
 function shown(value: Shown): { text: ReactNode; className?: string; title?: string } {
   return typeof value === "object" ? value : { text: value };
 }
@@ -171,11 +178,13 @@ function EditorRow<T extends Item>({
         <td
           key={index}
           className={classes(narrow[index] && "narrow", clashes.includes(index) && "clash")}
-          title={clashes.includes(index) ? "Changed meanwhile here too. Above is your edit; below, what it holds now." : undefined}
+          title={clashes.includes(index) ? CLASH_TITLE : undefined}
         >
           {column.edit(draft, set, context, focusFirst && index === 0)}
           {base && clashes.includes(index) && (
-            <span className="clash-now">now {shownText((column.now ?? column.view)(base, context))}</span>
+            <span className="clash-now">
+              Changed elsewhere: {shownText((column.now ?? column.view)(base, context))}
+            </span>
           )}
         </td>
       ))}
