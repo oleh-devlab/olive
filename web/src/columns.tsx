@@ -80,12 +80,16 @@ export function nameColumn<T extends Item>(placeholder: string, required = true)
 // `field` is where an item says which one -- an id, or null for none -- and
 // the key its draft and the row sent to the API keep that under; the listing
 // hands the groups out under `listKey`. One description, which the table's
-// headings and the group picker both read. `summary` is what a heading says
-// of the items under it besides how many, folded or not -- so what a group
-// holds can be read without opening it.
+// headings and the group picker both read. `path` is where under an item an
+// item is moved to another group and nothing else of it is changed, as a
+// drag does: saving the whole row would put back, from a listing read
+// earlier, whatever had been changed since -- time spent from Discord, say.
+// `summary` is what a heading says of the items under it besides how many,
+// folded or not -- so what a group holds can be read without opening it.
 export interface Grouping<T> {
   field: keyof T & string;
   listKey: string;
+  path: string;
   noun: string;
   none: string;
   summary?: (items: T[]) => ReactNode;

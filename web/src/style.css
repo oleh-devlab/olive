@@ -727,10 +727,31 @@ button.ghost.group-toggle {
   font-size: 12.5px;
 }
 
-/* A row that can be dragged into another group, such as a task into a
-   folder, and the group it would go into. */
-tbody tr[draggable="true"] {
+/* What a row is dragged by into another group, such as a task into a
+   folder: its id, with a grip that shows on the row the pointer is over.
+   Only that, so the rest of the row's text can still be selected. The grip
+   keeps its room while hidden, or the column would change width with it. */
+.handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.handle[draggable="true"] {
   cursor: grab;
+}
+
+.icon.grip {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+tr:hover .handle[draggable="true"] .icon.grip {
+  opacity: 0.8;
 }
 
 tr.dragging {

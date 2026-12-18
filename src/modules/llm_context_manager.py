@@ -3,6 +3,7 @@ import logging
 import os
 from typing import ClassVar
 
+from core.json_file import write_json
 from modules.llm_token_budget import LLMTokenBudget
 from modules.message_metadata import UserMessageMetadata
 
@@ -66,19 +67,12 @@ class LLMContextManager:
         if dir_name and not os.path.exists(dir_name):
             os.makedirs(dir_name, exist_ok=True)
 
-        temp_path = self.context_file_name + ".tmp"
         try:
             self.apply_database_limit()
-            with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(self.database_context, f, ensure_ascii=False, separators=(",", ":"))
-            os.replace(temp_path, self.context_file_name)
+            write_json(self.context_file_name, self.database_context, ensure_ascii=False, separators=(",", ":"))
             self.context_file_size = os.path.getsize(self.context_file_name)
         except Exception as e:
             logger.error("Error writing LLM context file: %s", e)
-            try:
-                os.remove(temp_path)
-            except OSError as cleanup_error:
-                logger.debug("Failed to remove temp file %s: %s", temp_path, cleanup_error)
 
     def get_interaction_context(self, discord_id: str) -> list:
         """

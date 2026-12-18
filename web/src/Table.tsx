@@ -6,10 +6,11 @@ import {
   type Dispatch,
   type DragEvent,
   type ReactNode,
+  type Ref,
   type SetStateAction,
 } from "react";
 
-import { ApiError, api } from "./api";
+import { api } from "./api";
 import {
   groupOf,
   listedGroup,
@@ -22,7 +23,7 @@ import {
   type Row,
   type Shown,
 } from "./columns";
-import { Check, ChevronRight, Close, Pencil, Plus, Undo } from "./icons";
+import { Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
 // Asks the table to read its items again, after something outside it changed
@@ -37,8 +38,9 @@ export interface Reload {
 const NEVER_RELOADED: Reload = { version: 0, renew: false };
 
 // What a dragged row carries: a type of its own, so that dropped into a text
-// field anywhere it inserts nothing, and nothing dragged in from elsewhere
-// is taken for a row.
+// field it inserts nothing. Nothing dragged in from elsewhere is taken for a
+// row either way: a drop is taken only while a row of the table's own is
+// being dragged (`dragged`).
 const DRAG_TYPE = "application/x-olive-item";
 
 export interface TableConfig<T extends Item> {
@@ -101,6 +103,82 @@ function classes(...names: (string | false | undefined)[]): string | undefined {
   return names.filter(Boolean).join(" ") || undefined;
 }
 
+// A row being typed into: an item being edited, or (id null) the new row.
+// A component of its own, not markup the table builds inline, so that what
+// saves it reaches it as a prop -- the table's writes keep a ref, which
+// nothing may touch while rendering.
+function EditorRow<T extends Item>({
+  id,
+  draft,
+  columns,
+  context,
+  narrow,
+  noun,
+  saving,
+  focusFirst,
+  ref,
+  set,
+  onSave,
+  onCancel,
+}: {
+  id: number | null;
+  draft: Draft;
+  columns: Column<T>[];
+  context: Context;
+  narrow: boolean[];
+  noun: string;
+  saving: boolean;
+  focusFirst: boolean;
+  ref?: Ref<HTMLTableRowElement>;
+  set: (patch: Draft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const isNew = id === null;
+  return (
+    <tr
+      ref={ref}
+      className={classes(isNew ? "new" : "editing", saving && "saving")}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.target as HTMLElement).tagName === "INPUT") {
+          event.preventDefault();
+          onSave();
+        } else if (event.key === "Escape" && !isNew) {
+          onCancel();
+        }
+      }}
+    >
+      <td className="num id">{isNew ? "+" : id}</td>
+      {columns.map((column, index) => (
+        <td key={index} className={classes(narrow[index] && "narrow")}>
+          {column.edit(draft, set, context, focusFirst && index === 0)}
+        </td>
+      ))}
+      <td className="actions">
+        {isNew ? (
+          <button
+            type="button"
+            title={`Add ${noun.toLowerCase()}`}
+            aria-label={`Add ${noun.toLowerCase()}`}
+            className="primary"
+            onClick={onSave}
+          >
+            <Plus />
+            Add
+          </button>
+        ) : (
+          <>
+            <button type="button" title="Save" aria-label="Save" className="primary" onClick={onSave}>
+              <Check />
+            </button>
+            <Button icon={<Undo />} title="Cancel" onClick={onCancel} />
+          </>
+        )}
+      </td>
+    </tr>
+  );
+}
+
 export function Table<T extends Item>({
   config,
   notify,
@@ -137,6 +215,14 @@ export function Table<T extends Item>({
   const [over, setOver] = useState<{ group: number | null } | null>(null);
   const dragging = useRef<number | null>(null);
   const [saving, setSaving] = useState<number | "new" | null>(null);
+  // One write at a time, whatever starts it. Asked of a ref, not of
+  // `saving`: a second click before the first has rendered, or an Undo
+  // offered in an earlier render, would read `saving` from before.
+  const writing = useRef(false);
+  // Every read of the listing is numbered and only the latest is shown: two
+  // in flight -- one after a write, one on a reload -- can come back the
+  // other way round, and the older would put back what the newer has not.
+  const reads = useRef(0);
 
   const context: Context = { items, limits, defaults, groups };
 
@@ -187,15 +273,20 @@ export function Table<T extends Item>({
     [listKey, grouping, initDraft, onLoaded, setFolded],
   );
 
-  const load = async (renew = false) => apply(await api<Listing>("GET", endpoint), renew);
+  async function load(renew = false) {
+    const number = ++reads.current;
+    const data = await api<Listing>("GET", endpoint);
+    if (number === reads.current) apply(data, renew);
+  }
 
   useEffect(() => {
-    let cancelled = false;
+    const number = ++reads.current;
     api<Listing>("GET", endpoint).then((data) => {
-      if (!cancelled) apply(data, reload.renew);
+      if (number === reads.current) apply(data, reload.renew);
     }, fail);
     return () => {
-      cancelled = true;
+      // Gone, or about to read again: what this read brings is for no one.
+      reads.current += 1;
     };
   }, [endpoint, apply, fail, reload]);
 
@@ -205,9 +296,22 @@ export function Table<T extends Item>({
     return row;
   }
 
-  async function save(draft: Draft, id: number | null) {
-    if (saving !== null) return;
+  // Runs a write unless one is under way, marking the row it is about.
+  async function write(what: number | "new", run: () => Promise<void>) {
+    if (writing.current) return;
+    writing.current = true;
+    setSaving(what);
+    try {
+      await run();
+    } catch (error) {
+      fail(error);
+    } finally {
+      writing.current = false;
+      setSaving(null);
+    }
+  }
 
+  async function save(draft: Draft, id: number | null) {
     let row: Row;
     try {
       row = readDraft(draft);
@@ -215,8 +319,7 @@ export function Table<T extends Item>({
       return fail(error);
     }
 
-    setSaving(id ?? "new");
-    try {
+    await write(id ?? "new", async () => {
       if (id === null) {
         const created = await api<T>("POST", endpoint, row);
         // Into a group folded away, it would be added and nowhere to be seen.
@@ -232,24 +335,18 @@ export function Table<T extends Item>({
         onChange?.();
         notify(`${noun} #${id} saved.`);
       }
-    } catch (error) {
-      fail(error);
-    } finally {
-      setSaving(null);
-    }
+    });
   }
 
   async function remove(item: T) {
     const label = item.name ? ` “${item.name}”` : "";
     if (!window.confirm(`Delete ${noun.toLowerCase()} #${item.id}${label}?`)) return;
-    try {
+    await write(item.id, async () => {
       await api("DELETE", `${endpoint}/${item.id}`);
       await load(true);
       onChange?.();
       notify(`${noun} #${item.id} deleted.`);
-    } catch (error) {
-      fail(error);
-    }
+    });
   }
 
   // A group's +: the new row, below the table, set to that group and
@@ -261,40 +358,38 @@ export function Table<T extends Item>({
     newRow.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
   }
 
-  // Puts an item into another group -- the way saving its row would, with
-  // nothing else of it changed: the item as listed saves back as it is.
-  // `from` is where it was, which the notice offers to put it back in, since
-  // a drop is easily a row off; putting it back offers nothing further.
-  async function move(item: T, to: Place, from: Place | null) {
-    if (!grouping || saving !== null) return;
-    setSaving(item.id);
-    try {
-      await api("PUT", `${endpoint}/${item.id}`, { ...item, [grouping.field]: to.group });
+  // Puts an item into another group and changes nothing else of it: not the
+  // row as listed saved back, which would put back whatever was changed
+  // since the listing was read. The row goes there at once -- the place it
+  // was dropped on is gone with the drag -- and back with the listing if the
+  // server refuses. `from` is where it was, which the notice offers to put
+  // it back in, since a drop is easily a row off; putting it back offers
+  // nothing further.
+  async function move(id: number, to: Place, from: Place | null) {
+    if (!grouping) return;
+    await write(id, async () => {
+      setItems((current) => current.map((item) => (item.id === id ? { ...item, [grouping.field]: to.group } : item)));
+      try {
+        await api("PUT", `${endpoint}/${id}/${grouping.path}`, { [grouping.field]: to.group });
+      } catch (error) {
+        await load().catch(() => undefined);
+        throw error;
+      }
       await load();
       onChange?.();
-      if (from) notify(`${noun} #${item.id} moved to “${to.name}”.`, () => void moveBack(item.id, from));
-      else notify(`${noun} #${item.id} is back in “${to.name}”.`);
-    } catch (error) {
-      fail(error);
-    } finally {
-      setSaving(null);
-    }
+      if (from) notify(`${noun} #${id} moved to “${to.name}”.`, () => void move(id, from, null));
+      else notify(`${noun} #${id} is back in “${to.name}”.`);
+    });
   }
 
-  // Undoing a move puts back the group and nothing else: whatever else was
-  // changed since stays, so the item is read afresh, not taken from before.
-  async function moveBack(id: number, place: Place) {
-    try {
-      const listed = (await api<Listing>("GET", endpoint))[listKey] as T[];
-      const now = listed.find((candidate) => candidate.id === id);
-      if (!now) throw new ApiError(`${noun} #${id} is no longer there.`);
-      await move(now, place, null);
-    } catch (error) {
-      fail(error);
+  // A row is dragged by its handle, not by anywhere in it, so that its text
+  // can still be selected; what follows the pointer is the whole row.
+  function startDrag(event: DragEvent<HTMLElement>, item: T) {
+    const row = event.currentTarget.closest("tr");
+    if (row) {
+      const box = row.getBoundingClientRect();
+      event.dataTransfer.setDragImage(row, event.clientX - box.left, event.clientY - box.top);
     }
-  }
-
-  function startDrag(event: DragEvent<HTMLTableRowElement>, item: T) {
     event.dataTransfer.setData(DRAG_TYPE, String(item.id));
     event.dataTransfer.effectAllowed = "move";
     dragging.current = item.id;
@@ -333,14 +428,28 @@ export function Table<T extends Item>({
       <tr
         key={item.id}
         className={classes(dragged?.id === item.id && "dragging", saving === item.id && "saving")}
-        draggable={movable || undefined}
-        onDragStart={movable ? (event) => startDrag(event, item) : undefined}
-        onDragEnd={movable ? endDrag : undefined}
         onDoubleClick={(event) => {
           if (!(event.target as HTMLElement).closest("button")) startEdit(item);
         }}
       >
-        <td className="num id">{item.id}</td>
+        <td className="num id">
+          {grouping && groups.length > 0 ? (
+            // There while a write keeps it from being dragged, so the column
+            // does not change width with every save.
+            <span
+              className="handle"
+              draggable={movable}
+              title={movable ? `Drag into another ${grouping.noun.toLowerCase()}` : undefined}
+              onDragStart={movable ? (event) => startDrag(event, item) : undefined}
+              onDragEnd={movable ? endDrag : undefined}
+            >
+              <Grip />
+              {item.id}
+            </span>
+          ) : (
+            item.id
+          )}
+        </td>
         {columns.map((column, index) => {
           const cell = shown(column.view(item, context));
           return (
@@ -367,53 +476,26 @@ export function Table<T extends Item>({
   // not when the page first loads.
   function editorRow(draft: Draft, id: number | null) {
     const isNew = id === null;
-    const focusFirst = !isNew || added > 0;
-    const set = isNew
-      ? (patch: Draft) => setNewDraft((current) => ({ ...current, ...patch }))
-      : (patch: Draft) => setEditing((current) => current && { ...current, draft: { ...current.draft, ...patch } });
-
     return (
-      <tr
+      <EditorRow
         key={isNew ? `new-${added}` : `edit-${id}`}
         ref={isNew ? newRow : undefined}
-        className={classes(isNew ? "new" : "editing", saving === (id ?? "new") && "saving")}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.target as HTMLElement).tagName === "INPUT") {
-            event.preventDefault();
-            void save(draft, id);
-          } else if (event.key === "Escape" && !isNew) {
-            setEditing(null);
-          }
-        }}
-      >
-        <td className="num id">{isNew ? "+" : id}</td>
-        {columns.map((column, index) => (
-          <td key={index} className={classes(narrow[index] && "narrow")}>
-            {column.edit(draft, set, context, focusFirst && index === 0)}
-          </td>
-        ))}
-        <td className="actions">
-          {isNew ? (
-            <button
-              type="button"
-              title={`Add ${noun.toLowerCase()}`}
-              aria-label={`Add ${noun.toLowerCase()}`}
-              className="primary"
-              onClick={() => void save(draft, id)}
-            >
-              <Plus />
-              Add
-            </button>
-          ) : (
-            <>
-              <button type="button" title="Save" aria-label="Save" className="primary" onClick={() => void save(draft, id)}>
-                <Check />
-              </button>
-              <Button icon={<Undo />} title="Cancel" onClick={() => setEditing(null)} />
-            </>
-          )}
-        </td>
-      </tr>
+        id={id}
+        draft={draft}
+        columns={columns}
+        context={context}
+        narrow={narrow}
+        noun={noun}
+        saving={saving === (id ?? "new")}
+        focusFirst={!isNew || added > 0}
+        set={
+          isNew
+            ? (patch) => setNewDraft((current) => ({ ...current, ...patch }))
+            : (patch) => setEditing((current) => current && { ...current, draft: { ...current.draft, ...patch } })
+        }
+        onSave={() => void save(draft, id)}
+        onCancel={() => setEditing(null)}
+      />
     );
   }
 
@@ -486,12 +568,16 @@ export function Table<T extends Item>({
         <tbody
           key={section.id ?? "none"}
           className={classes(accepts && over?.group === section.id && "drop-target")}
-          onDragEnter={accepts ? target : undefined}
+          // Entering the section the row is from is leaving any other.
+          onDragEnter={accepts ? target : dragged ? () => setOver(null) : undefined}
           onDragOver={accepts ? target : undefined}
           onDragLeave={
             accepts
               ? (event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null);
+                  // Safari says nothing of where the pointer went; the place
+                  // it enters next says instead.
+                  const into = event.relatedTarget;
+                  if (into instanceof Node && !event.currentTarget.contains(into)) setOver(null);
                 }
               : undefined
           }
@@ -501,7 +587,7 @@ export function Table<T extends Item>({
                   event.preventDefault();
                   const item = dragged;
                   endDrag();
-                  void move(item, { group: section.id, name: section.name }, placeOf(item));
+                  void move(item.id, { group: section.id, name: section.name }, placeOf(item));
                 }
               : undefined
           }

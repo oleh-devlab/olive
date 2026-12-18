@@ -106,9 +106,15 @@ function foldedAtStart(userId: string): Folded {
   return new Set();
 }
 
+// Written only when it differs from what is kept -- nothing kept reads as
+// nothing folded: the page reading it back at the start, or a folder gone
+// that was not folded, writes nothing.
 function keepFolded(userId: string, folded: Folded) {
   try {
-    window.localStorage.setItem(foldedKey(userId), JSON.stringify([...folded]));
+    const value = JSON.stringify([...folded].sort((a, b) => (a ?? -1) - (b ?? -1)));
+    if ((window.localStorage.getItem(foldedKey(userId)) ?? "[]") !== value) {
+      window.localStorage.setItem(foldedKey(userId), value);
+    }
   } catch {
     // Not kept: the next visit opens them all again.
   }
@@ -183,9 +189,24 @@ type View = { kind: "loading" } | { kind: "login"; error?: string } | { kind: "a
 // undo it, which stays offered while the line does.
 type Status = { text: string; kind: "ok" | "error"; undo?: () => void };
 
+// What a refused request means for the page as a whole, if anything: signed
+// out, or no longer someone with a schedule channel -- whatever was asked,
+// the sign-in page then says why. Anything else is the request's own to say.
+function sessionEnd(error: ApiError): View | null {
+  if (error.status === 401) return { kind: "login", error: "Your session has ended. Please sign in again." };
+  if (error.status === 403 && !error.message.startsWith("Cross-origin")) {
+    return { kind: "login", error: LOGIN_ERRORS.no_channel };
+  }
+  return null;
+}
+
 export default function App({ loginError }: { loginError?: string }) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [status, setStatus] = useState<Status>({ text: "", kind: "ok" });
+  // The message the pointer or the focus is on, which waits for them to
+  // leave before it fades -- the Undo in it is what they may be reaching
+  // for. Kept as which message, so the next one is not held by it.
+  const [heldStatus, setHeldStatus] = useState<Status | null>(null);
   const [tab, setTab] = useState(tabFromHash);
   const [completed, setCompleted] = useState<Task[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
@@ -229,10 +250,8 @@ export default function App({ loginError }: { loginError?: string }) {
 
   const fail = useCallback((error: unknown) => {
     const failure = error instanceof ApiError ? error : new ApiError(String(error));
-    if (failure.status === 401) return setView({ kind: "login", error: "Your session has ended. Please sign in again." });
-    if (failure.status === 403 && !failure.message.startsWith("Cross-origin")) {
-      return setView({ kind: "login", error: LOGIN_ERRORS.no_channel });
-    }
+    const ended = sessionEnd(failure);
+    if (ended) return setView(ended);
     setStatus({ text: failure.message, kind: "error" });
   }, []);
 
@@ -249,10 +268,10 @@ export default function App({ loginError }: { loginError?: string }) {
   // A message about something that went right fades -- one offering an undo
   // more slowly, to leave time to reach it; an error stays until the next one.
   useEffect(() => {
-    if (status.kind !== "ok" || !status.text) return;
+    if (status.kind !== "ok" || !status.text || heldStatus === status) return;
     const timer = window.setTimeout(() => setStatus({ text: "", kind: "ok" }), status.undo ? 10000 : 5000);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [status, heldStatus]);
 
   useEffect(() => {
     let cancelled = false;
@@ -350,7 +369,7 @@ export default function App({ loginError }: { loginError?: string }) {
       reloadTasksKeepingNewRow();
       return null;
     } catch (error) {
-      if (error instanceof ApiError && error.status !== 401 && error.status !== 403) return error.message;
+      if (error instanceof ApiError && !sessionEnd(error)) return error.message;
       fail(error);
       return null;
     }
@@ -487,7 +506,18 @@ export default function App({ loginError }: { loginError?: string }) {
                     </button>
                   ))}
                 </nav>
-                <p id="status" className={`status ${status.kind}`} role="status" aria-live="polite">
+                <p
+                  id="status"
+                  className={`status ${status.kind}`}
+                  role="status"
+                  aria-live="polite"
+                  onPointerEnter={() => setHeldStatus(status)}
+                  onPointerLeave={() => setHeldStatus(null)}
+                  onFocus={() => setHeldStatus(status)}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) setHeldStatus(null);
+                  }}
+                >
                   {status.text}
                   {status.undo && (
                     <button
@@ -510,7 +540,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   <p className="muted hint">
                     The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
-                    choose.{folders.length > 0 && " Drag a task onto a folder to move it there."}
+                    choose.{folders.length > 0 && " Drag a task by its number onto a folder to move it there."}
                   </p>
                   {folders.length > 0 && (
                     <button type="button" onClick={() => setFolded(anyOpen ? new Set(sections) : new Set())}>

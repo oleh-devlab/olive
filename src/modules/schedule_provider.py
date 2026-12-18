@@ -1,11 +1,14 @@
 import collections
 import datetime
 import json
+import logging
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
 import settings
 
+from core.json_file import write_json
 from core.personal_channels import PersonalChannelRegistry
 from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError, ScheduleValidationError
 from modules.schedule_models import (
@@ -21,6 +24,8 @@ from modules.schedule_models import (
     block_repeat,
     clean_text,
 )
+
+logger = logging.getLogger(__name__)
 
 # How many times each user's schedule data has been written since the bot
 # started. It only has to tell a solve of the current data from a solve of
@@ -313,17 +318,60 @@ def _dict_to_routine(d: dict) -> Routine:
     )
 
 
+def _folder_key(name: str) -> str:
+    """What two folder names are told apart by: how they look, not how they were typed.
+
+    Case and width aside (NFKC, casefold), and without the characters that
+    show nothing (format characters: a zero-width space, a direction mark) --
+    which are kept in the name itself, since an emoji's joiner is one of them.
+    """
+    return "".join(c for c in unicodedata.normalize("NFKC", name).casefold() if unicodedata.category(c) != "Cf")
+
+
+def _last_folder_id(data: dict) -> int:
+    """The highest folder id the file has given out: its mark, or a folder's own id if one is above it."""
+    return max([data.get("last_folder_id") or 0, *(f.get("id") or 0 for f in data.get("folders", []))])
+
+
+def _empty_schedule() -> dict:
+    return {"tasks": [], "time_blocks": [], "routines": [], "completed_tasks": []}
+
+
+def _set_aside(filepath: Path, reason: object) -> dict:
+    """Moves an unreadable schedule file out of the way, keeping it, and hands out an empty schedule."""
+    aside = filepath.with_name(f"{filepath.name}.unreadable-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}")
+    filepath.rename(aside)
+    logger.error(
+        "Schedule file %s could not be read (%s); kept as %s, the user starts over empty", filepath, reason, aside
+    )
+    return _empty_schedule()
+
+
 class ScheduleProvider:
 
     def _load_data(self, user_id: int) -> dict:
+        """The user's schedule file, or an empty schedule when they have none.
+
+        A file that is there but is not a schedule -- cut short, edited by
+        hand -- is moved aside under a name of its own before the empty
+        schedule is handed out: every write here rewrites the whole file, so
+        leaving it in place would have the next write put the emptiness over
+        it, and the operator could not get the user's schedule back. A file
+        that cannot be read at all (an I/O error, no permission) raises: what
+        the next write would do to it is the same, and the disk is no place to
+        guess.
+        """
         filepath = get_schedule_file(user_id)
-        if not filepath.exists():
-            return {"tasks": [], "time_blocks": [], "routines": [], "completed_tasks": []}
         try:
             with open(filepath, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {"tasks": [], "time_blocks": [], "routines": [], "completed_tasks": []}
+                data = json.load(f)
+        except FileNotFoundError:
+            return _empty_schedule()
+        except ValueError as e:  # not JSON, or not UTF-8
+            return _set_aside(filepath, e)
+        if not isinstance(data, dict):
+            return _set_aside(filepath, f"a JSON {type(data).__name__}, not an object")
+        return data
 
     def _save_data(self, user_id: int, data: dict):
         """Writes the user's schedule file, and moves the data revision on when the write changed what a solve reads.
@@ -334,9 +382,7 @@ class ScheduleProvider:
         stopped for it.
         """
         before = _solver_inputs(self._load_data(user_id))
-        filepath = get_schedule_file(user_id)
-        with open(filepath, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
+        write_json(get_schedule_file(user_id), data, indent=4, ensure_ascii=False)
         if _solver_inputs(data) != before:
             _data_changed(user_id)
 
@@ -405,6 +451,12 @@ class ScheduleProvider:
         return self._load_data(user_id)
 
     def restore_backup(self, user_id: int, backup: dict):
+        # The folders made since the backup are gone again, but their ids were
+        # given out -- a page may still hold one -- so the mark of the ids
+        # given out is not wound back with the rest.
+        mark = max(_last_folder_id(backup), _last_folder_id(self._load_data(user_id)))
+        if mark:
+            backup = {**backup, "last_folder_id": mark}
         self._save_data(user_id, backup)
 
     def _validate_task(self, task: Task):
@@ -559,12 +611,13 @@ class ScheduleProvider:
         if not isinstance(name, str):
             raise ScheduleValidationError("Folder name must be text.")
         name = clean_text(name)
-        if not name:
+        key = _folder_key(name)
+        if not key:  # nothing, or nothing that shows
             raise ScheduleValidationError("Folder name cannot be empty.")
         if len(name) > MAX_FOLDER_NAME_LENGTH:
             raise ScheduleValidationError(f"Folder name is limited to {MAX_FOLDER_NAME_LENGTH} characters.")
         for other in data.get("folders", []):
-            if other.get("id") != folder_id and other.get("name", "").casefold() == name.casefold():
+            if other.get("id") != folder_id and _folder_key(other.get("name") or "") == key:
                 raise ScheduleValidationError(f"There is already a folder named “{name}”.")
         return name
 
@@ -580,7 +633,7 @@ class ScheduleProvider:
         # An id is never given out twice, not even once its folder is gone: a
         # page, a half-typed row or a second tab still holding it would find
         # it naming some other folder, and file a task there without a word.
-        folder.id = max([data.get("last_folder_id", 0), *(f.get("id", 0) for f in folders)]) + 1
+        folder.id = _last_folder_id(data) + 1
         data["last_folder_id"] = folder.id
         folders.append(folder_to_dict(folder))
         self._save_data(user_id, data)

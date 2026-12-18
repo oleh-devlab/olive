@@ -23,6 +23,7 @@ const PRIORITY_NOTE = "P. — priority: 0 places it anywhere; 1–10, the higher
 const FOLDERS: Grouping<Task> = {
   field: "folder_id",
   listKey: "folders",
+  path: "folder",
   noun: "Folder",
   none: "No folder",
   summary: folderSummary,
@@ -42,11 +43,11 @@ function folderSummary(tasks: Task[]) {
       {left > 0 && <span>{formatMinutes(left)} left</span>}
       {due &&
         (isPast(due) ? (
-          <span className="badge overdue" title="A deadline in this folder has passed">
+          <span className="badge overdue" title="A deadline here has passed">
             due {displayDateTime(due)}
           </span>
         ) : (
-          <span className={isSoon(due) ? "badge soon" : undefined} title="The nearest deadline in this folder">
+          <span className={isSoon(due) ? "badge soon" : undefined} title="The nearest deadline here">
             due {displayDateTime(due)}
           </span>
         ))}

@@ -41,6 +41,7 @@ from core.web_auth import OAuthError, SessionSigner  # noqa: E402
 from modules import schedule_provider  # noqa: E402
 from modules import schedule_web  # noqa: E402
 from modules.schedule_models import ScheduleItem, SolvedSchedule  # noqa: E402
+from modules.schedule_validators import validate_task_creation_data  # noqa: E402
 from modules.schedule_web import SESSION_COOKIE, STATE_COOKIE, ScheduleWebApp  # noqa: E402
 
 USER = 123456789012345678
@@ -839,6 +840,43 @@ class TestFolders(SignedInTestCase):
             {"missing folder": row(folder_id=5), "folder as text": row(folder_id="5")},
         )
         self.assertEqual(self.provider.list_tasks(USER), [])
+
+    async def test_a_task_is_moved_into_a_folder_and_nothing_else_of_it_changes(self):
+        # Made as `/task` makes one: no shortest session, which a row read
+        # through the validator would have filled in.
+        task = validate_task_creation_data("Write report", 30, description="from Discord", priority=3)
+        task_id = self.provider.add_task(USER, task)
+        self.provider.edit_task(USER, task_id, duration=datetime.timedelta(minutes=90))
+        before = self.provider.get_task(USER, task_id)
+        revision = schedule_provider.data_revision(USER)
+        work = await self.add_folder()
+
+        response = await self.client.put(f"/api/tasks/{task_id}/folder", json={"folder_id": work["id"]})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["folder_id"], work["id"])
+
+        after = self.provider.get_task(USER, task_id)
+        self.assertEqual(after.folder_id, work["id"])
+        after.folder_id = None
+        self.assertEqual(after, before)
+        self.assertEqual(schedule_provider.data_revision(USER), revision)
+
+        await self.client.put(f"/api/tasks/{task_id}/folder", json={"folder_id": None})
+        self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
+
+    async def test_a_move_the_provider_refuses_is_refused(self):
+        task_id = self.provider.add_task(USER, validate_task_creation_data("Read", 30))
+        for label, body, status in (
+            ("no such folder", {"folder_id": 7}, 400),
+            ("folder as text", {"folder_id": "7"}, 400),
+            ("folder as a bool", {"folder_id": True}, 400),
+            ("no folder_id at all", {}, 400),
+        ):
+            with self.subTest(label):
+                response = await self.client.put(f"/api/tasks/{task_id}/folder", json=body)
+                self.assertEqual(response.status, status)
+        self.assertEqual((await self.client.put("/api/tasks/99/folder", json={"folder_id": None})).status, 404)
+        self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
 
     async def test_folder_rows_the_provider_refuses_are_refused(self):
         await self.add_folder("Work")

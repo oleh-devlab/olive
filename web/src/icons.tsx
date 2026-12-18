@@ -64,6 +64,18 @@ export const ChevronsUpDown = () => (
   </Icon>
 );
 
+// What a row is dragged by: two columns of dots.
+export const Grip = () => (
+  <Icon className="grip">
+    <circle cx="9" cy="6" r="1.6" />
+    <circle cx="15" cy="6" r="1.6" />
+    <circle cx="9" cy="12" r="1.6" />
+    <circle cx="15" cy="12" r="1.6" />
+    <circle cx="9" cy="18" r="1.6" />
+    <circle cx="15" cy="18" r="1.6" />
+  </Icon>
+);
+
 export const Refresh = ({ spinning = false }: { spinning?: boolean }) => (
   <Icon className={spinning ? "spin" : undefined}>
     <path d="M21 12a9 9 0 1 1-2.64-6.36" />

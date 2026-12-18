@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import unicodedata
 from dataclasses import dataclass, field
 
 from modules.automatic_timetable_py.src.data_structs import (
@@ -33,10 +34,15 @@ SOLVER_TASK_FIELDS = tuple(f.name for f in dataclasses.fields(BaseTask) if f.ini
 
 
 def clean_text(text: str | None) -> str:
-    """A name or a description as it is stored: on one line, without the blanks around it."""
+    """A name or a description as it is stored: on one line, single blanks, none around it.
+
+    And composed (NFC): a letter that can be typed whole or as a letter and a
+    mark -- "й", or "и" and a breve -- is stored the one way, so two names that
+    look the same are the same text.
+    """
     if not text:
         return ""
-    return text.replace("\t", " ").replace("\n", " ").strip()
+    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
 @dataclass

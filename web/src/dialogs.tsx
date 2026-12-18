@@ -84,7 +84,10 @@ export function FolderDialog({
     setSaving(true);
     const why = await save(name.current?.value ?? "");
     setSaving(false);
-    if (why === null) dialog.current?.close();
+    // Closed meanwhile -- a second Escape is not kept from closing it -- the
+    // answer is for no dialog: not for the next one opened.
+    if (!dialog.current?.open) return;
+    if (why === null) dialog.current.close();
     else setRefused(why);
   }
 
@@ -93,6 +96,10 @@ export function FolderDialog({
       id="folder-dialog"
       ref={dialog}
       aria-describedby="folder-refused"
+      // While the server has the name, the dialog stays: its answer is said here.
+      onCancel={(event) => {
+        if (saving) event.preventDefault();
+      }}
       onClose={() => {
         setRefused("");
         onClose();
@@ -106,6 +113,7 @@ export function FolderDialog({
           type="text"
           maxLength={maxLength}
           required
+          readOnly={saving}
           aria-invalid={refused ? true : undefined}
           onInput={() => setRefused("")}
         />
@@ -113,7 +121,7 @@ export function FolderDialog({
           {refused}
         </p>
         <div className="dialog-actions">
-          <button type="button" onClick={() => dialog.current?.close()}>
+          <button type="button" disabled={saving} onClick={() => dialog.current?.close()}>
             Cancel
           </button>
           <button type="submit" className="primary" disabled={saving}>

@@ -330,8 +330,28 @@ class TestFolders(ProviderTestCase):
         with self.assertRaises(ScheduleValidationError):
             self.folder(" deep work ")
         home = self.folder("Home")
-        self.provider.edit_folder(USER, home, name=" Home\n")
+        self.provider.edit_folder(USER, home, name=" Home\r\n")
         self.assertEqual(self.provider.get_folder(USER, home).name, "Home")
+
+    def test_names_that_look_the_same_are_the_same_name(self):
+        # "й" typed whole, and as "и" with a breve: one name, stored the one way.
+        whole, apart = "Мій", "Мі\u0438\u0306"
+        self.assertNotEqual(whole, apart)
+        mine = self.folder(apart + "  справи")
+        self.assertEqual(self.provider.get_folder(USER, mine).name, whole + " справи")
+        with self.assertRaises(ScheduleValidationError):
+            self.folder(whole + " справи")
+
+        self.folder("Work")
+        for same in ("Work\u200b", "\u200dWORK", "Ｗｏｒｋ", "Work\u00a0"):
+            with self.subTest(same=same), self.assertRaises(ScheduleValidationError):
+                self.folder(same)
+        # A name of nothing that shows is no name.
+        with self.assertRaises(ScheduleValidationError):
+            self.folder("\u200b\u200e")
+        # What shows nothing is not taken out of the name itself: an emoji is held together by one.
+        family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+        self.assertEqual(self.provider.get_folder(USER, self.folder(family)).name, family)
 
     def test_a_folder_needs_a_name_and_not_too_long_a_one(self):
         # Held by the provider, so a command naming folders one day keeps it too.
@@ -361,6 +381,18 @@ class TestFolders(ProviderTestCase):
             self.provider.add_folder(USER, refused)
         self.assertIsNone(refused.id)
 
+    def test_nor_once_a_backup_is_put_back(self):
+        # The agent's revert puts the whole file back; a folder made since is
+        # gone again, but its id was given out, and a page may still hold it.
+        self.folder("Work")
+        backup = self.provider.create_backup(USER)
+        later = self.folder("Home")
+        self.provider.restore_backup(USER, backup)
+
+        self.assertEqual([f.name for f in self.provider.list_folders(USER)], ["Work"])
+        self.assertNotEqual(self.folder("Garden"), later)
+        self.assertEqual(backup["last_folder_id"], 1)  # the backup handed in is left as it was
+
     def test_the_folder_limit_holds(self):
         self.limit(1, "folders")
         self.folder("Work")
@@ -375,6 +407,44 @@ class TestFolders(ProviderTestCase):
         path.write_text(json.dumps(data))
 
         self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
+
+
+class TestTheFileOnDisk(ProviderTestCase):
+    """Every write rewrites the user's whole file, so nothing may read a damaged one as empty and write that back."""
+
+    def path(self) -> Path:
+        return schedule_provider.get_schedule_file(USER)
+
+    def test_one_that_is_not_a_schedule_is_kept_aside_and_the_user_starts_over(self):
+        for damaged in (b'{"tasks": [{"id": 1, "na', b"\xff\xfe not text", b"[]"):
+            with self.subTest(damaged=damaged):
+                self.path().write_bytes(damaged)
+                with self.assertLogs(schedule_provider.logger, "ERROR"):
+                    self.assertEqual(self.provider.list_tasks(USER), [])
+                kept = list(self.path().parent.glob(self.path().name + ".unreadable-*"))
+                self.assertEqual([k.read_bytes() for k in kept], [damaged])
+
+                # What is written next goes into a file of its own, not over the kept one.
+                self.provider.add_task(USER, task())
+                self.assertEqual(kept[0].read_bytes(), damaged)
+                self.assertEqual(len(self.provider.list_tasks(USER)), 1)
+                kept[0].unlink()
+                self.path().unlink()
+
+    def test_one_that_cannot_be_read_at_all_is_an_error_not_an_empty_schedule(self):
+        self.path().mkdir()  # opening it fails the way a disk or a permission would
+        with self.assertRaises(OSError):
+            self.provider.list_tasks(USER)
+        with self.assertRaises(OSError):
+            self.provider.add_task(USER, task())
+
+    def test_a_write_cut_short_leaves_the_file_as_it_was(self):
+        self.provider.add_task(USER, task("Kept"))
+        full = mock.patch("core.json_file.os.fsync", side_effect=OSError("No space left on device"))
+        with full, self.assertRaises(OSError):
+            self.provider.add_task(USER, task("Lost"))
+        self.assertEqual([t.name for t in self.provider.list_tasks(USER)], ["Kept"])
+        self.assertEqual([p.name for p in self.path().parent.iterdir()], [self.path().name])
 
 
 class TestWhatMovesTheRevision(ProviderTestCase):

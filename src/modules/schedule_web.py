@@ -4,15 +4,17 @@ A second front door to the same data, not a copy of it: every write goes
 through `ScheduleProvider` into the file `/task`, `/routine`, `/timeblock` and
 the agent use, and every row through the validator they use, so none of them
 can disagree about what an item is or drift apart. A folder has no command and
-so no validator: what its name may be is the provider's alone to say. The server runs on the bot's
-own event loop (see `cogs/schedule/web.py`), which is what makes that safe -- a
-provider call is a synchronous read-modify-write, and nothing else runs while
-it does.
+so no validator: what its name may be is the provider's alone to say. The
+server runs on the bot's own event loop (see `cogs/schedule/web.py`), which is
+what makes that safe -- a provider call is a synchronous read-modify-write, and
+nothing else runs while it does.
 
 An item goes out in the shape it is stored in (`schedule_provider.task_to_dict`
 and its siblings) and comes back in the same one, so a row read from the API
 saves back as it is: durations in whole minutes, a deadline or a block's bounds
-as ISO timestamps, a routine's times as `HH:MM`.
+as ISO timestamps, a routine's times as `HH:MM`. A row is the whole item, though,
+and one read a while ago is no way to change part of it: moving a task into
+another folder has an endpoint of its own, which changes the folder alone.
 
 The schedule itself is read, never written: it is the engine's last solve, the
 same one the Discord message shows, and a new solve only when the data has
@@ -423,6 +425,7 @@ class ScheduleWebApp:
             web.get("/api/routines", self.list_routines),
             web.get("/api/time-blocks", self.list_time_blocks),
             web.post(r"/api/tasks/{item_id:\d+}/spend", self.spend_task),
+            web.put(r"/api/tasks/{item_id:\d+}/folder", self.file_task),
             web.post(r"/api/routines/{item_id:\d+}/skip", self.skip_routine),
             web.static("/static", self.static_dir),
         ]
@@ -716,6 +719,31 @@ class ScheduleWebApp:
 
         self._changed(user_id)
         return web.json_response({"completed": completed, "remaining_min": remaining})
+
+    async def file_task(self, request: web.Request) -> web.Response:
+        """A task into a folder (`folder_id`), or out of any (null), with nothing else of it changed.
+
+        Not a row: a row is the whole task, read through `/task add`'s validator,
+        so a page that has not read the task since Discord or the agent changed
+        it would put back what it last saw, and a field the validator fills in
+        when a row leaves it empty would be filled in. Where a task is kept is
+        all a drag changes.
+        """
+        user_id = self._user_id(request)
+        task_id = int(request.match_info["item_id"])
+        body = await self._json_body(request)
+
+        with _as_http_errors():
+            body = _object(body)
+            if "folder_id" not in body:
+                raise ScheduleValidationError("'folder_id' is required: a folder's id, or null for none.")
+            found = self.provider.edit_task(user_id, task_id, folder_id=_whole_number(body, "folder_id"))
+
+        if not found:
+            raise _error(web.HTTPNotFound, f"Task {task_id} not found.")
+
+        self._changed(user_id)
+        return web.json_response(task_to_dict(self.provider.get_task(user_id, task_id)))
 
     async def skip_routine(self, request: web.Request) -> web.Response:
         """`/routine skip`: through a given date (`resume_after`, `DD.MM.YYYY`), for a number of `days`, or today."""
