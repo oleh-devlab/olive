@@ -35,6 +35,25 @@ const TABS = [
   { id: "time-blocks", label: "Time blocks" },
 ];
 
+// A table's search, over it beside its buttons: Esc clears it.
+function SearchField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="search">
+      <Search />
+      <span className="sr-only">{label}</span>
+      <input
+        type="search"
+        placeholder={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onChange("");
+        }}
+      />
+    </label>
+  );
+}
+
 // The timer's panel: beside the calendar on a wide screen, above it on a
 // narrow one (the stylesheet's breakpoint is the same), or folded away into
 // the calendar's toolbar, where it takes no width of its own.
@@ -221,10 +240,12 @@ export default function App({ loginError }: { loginError?: string }) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folded, setFolded] = useState<Folded>(new Set());
   const [folderLimits, setFolderLimits] = useState<Limits>({});
-  // What the tasks are searched for, in their names, descriptions and
-  // folders; kept while the page is open, never stored.
-  const [query, setQuery] = useState("");
-  const searching = query.trim() !== "";
+  // What each table is searched for, by tab: kept while the page is open,
+  // across switching tabs, and never stored.
+  const [queries, setQueries] = useState<Record<string, string>>({});
+  const queryOf = (id: string) => queries[id] ?? "";
+  const searchFor = (id: string) => (value: string) => setQueries((current) => ({ ...current, [id]: value }));
+  const searching = queryOf("tasks").trim() !== "";
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
   const solvedFacts = solved ? solveFacts(solved) : "";
@@ -548,19 +569,11 @@ export default function App({ loginError }: { loginError?: string }) {
                     choose.{folders.length > 0 && " Drag a task by its number onto a folder to move it there."}
                   </p>
                   {(tasks.length > 0 || folders.length > 0) && (
-                    <label className="search">
-                      <Search />
-                      <span className="sr-only">Search tasks and folders</span>
-                      <input
-                        type="search"
-                        placeholder={folders.length > 0 ? "Search tasks and folders" : "Search tasks"}
-                        value={query}
-                        onChange={(event) => setQuery(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape") setQuery("");
-                        }}
-                      />
-                    </label>
+                    <SearchField
+                      label={folders.length > 0 ? "Search tasks and folders" : "Search tasks"}
+                      value={queryOf("tasks")}
+                      onChange={searchFor("tasks")}
+                    />
                   )}
                   {folders.length > 0 && (
                     <button
@@ -595,7 +608,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onChange={dataChanged}
                   reload={tasksReload}
                   folding={[folded, setFolded]}
-                  query={query}
+                  query={queryOf("tasks")}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
                   )}
@@ -630,10 +643,15 @@ export default function App({ loginError }: { loginError?: string }) {
               </div>
 
               <div id="tab-routines" role="tabpanel" hidden={tab !== "routines"}>
-                <p className="muted hint">
-                  A fixed routine takes place at a set time; a flexible one goes anywhere before its deadline. Skipping
-                  leaves a routine out of the schedule up to and including the date you pick.
-                </p>
+                <div className="hint-row">
+                  <p className="muted hint">
+                    A fixed routine takes place at a set time; a flexible one goes anywhere before its deadline.
+                    Skipping leaves a routine out of the schedule up to and including the date you pick.
+                  </p>
+                  {(routineCount ?? 0) > 0 && (
+                    <SearchField label="Search routines" value={queryOf("routines")} onChange={searchFor("routines")} />
+                  )}
+                </div>
                 <Table
                   config={ROUTINES}
                   notify={notify}
@@ -641,6 +659,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onLoaded={onRoutinesLoaded}
                   onChange={dataChanged}
                   reload={routinesReload}
+                  query={queryOf("routines")}
                   actions={(routine) => (
                     <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping(routine)} />
                   )}
@@ -648,15 +667,25 @@ export default function App({ loginError }: { loginError?: string }) {
               </div>
 
               <div id="tab-time-blocks" role="tabpanel" hidden={tab !== "time-blocks"}>
-                <p className="muted hint">
-                  Time you are busy: nothing is scheduled into it. Daily and weekly blocks only use the time of day.
-                </p>
+                <div className="hint-row">
+                  <p className="muted hint">
+                    Time you are busy: nothing is scheduled into it. Daily and weekly blocks only use the time of day.
+                  </p>
+                  {(blockCount ?? 0) > 0 && (
+                    <SearchField
+                      label="Search time blocks"
+                      value={queryOf("time-blocks")}
+                      onChange={searchFor("time-blocks")}
+                    />
+                  )}
+                </div>
                 <Table
                   config={TIME_BLOCKS}
                   notify={notify}
                   fail={fail}
                   onLoaded={onBlocksLoaded}
                   onChange={dataChanged}
+                  query={queryOf("time-blocks")}
                 />
               </div>
             </section>

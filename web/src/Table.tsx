@@ -263,6 +263,9 @@ export function Table<T extends Item>({
   const [over, setOver] = useState<{ group: number | null } | null>(null);
   const dragging = useRef<number | null>(null);
   const [saving, setSaving] = useState<number | "new" | null>(null);
+  // The items written under the search that is on (`search`), listed whether
+  // it finds them or not until the search changes.
+  const [kept, setKept] = useState<{ search: string; ids: number[] }>({ search: "", ids: [] });
   // One write at a time, whatever starts it. Asked of a ref, not of
   // `saving`: a second click before the first has rendered, or an Undo
   // offered in an earlier render, would read `saving` from before.
@@ -356,6 +359,12 @@ export function Table<T extends Item>({
     }
   }
 
+  // Keeps an item just written listed under the search it was written under.
+  function keep(id: number) {
+    const search = searchWords(query).join(" ");
+    setKept((current) => (current.search === search ? { search, ids: [...current.ids, id] } : { search, ids: [id] }));
+  }
+
   async function add(draft: Draft) {
     let row: Row;
     try {
@@ -371,6 +380,7 @@ export function Table<T extends Item>({
       await load(true);
       setAdded((count) => count + 1);
       onChange?.();
+      keep(created.id);
       notify(`${noun} #${created.id} added.`);
     });
   }
@@ -424,6 +434,7 @@ export function Table<T extends Item>({
       }
       // Another row opened meanwhile stays open.
       setEditing((current) => (current?.id === id ? null : current));
+      keep(id);
       await load();
       onChange?.();
       notify(`${noun} #${id} saved.`);
@@ -467,6 +478,7 @@ export function Table<T extends Item>({
         await load().catch(() => undefined);
         throw error;
       }
+      keep(id);
       await load();
       onChange?.();
       if (from) notify(`${noun} #${id} moved to “${to.name}”.`, () => void move(id, from, null));
@@ -619,16 +631,20 @@ export function Table<T extends Item>({
 
   const words = searchWords(query);
   const searching = words.length > 0;
+  const searchKey = words.join(" ");
   const isFolded = (id: number | null) => !searching && folded.has(id);
   const matches = (item: T): boolean =>
-    matchesAll(words, [
-      ...(config.search?.(item) ?? [item.name]),
-      `#${item.id}`,
-      groups.find((group) => group.id === sectionOf(item))?.name,
-    ]);
-  // What is listed while searching: what was found, and the row being edited,
-  // which a search is no reason to drop -- though not counted as found.
-  const found = (item: T): boolean => item.id === editing?.id || matches(item);
+    matchesAll(
+      words,
+      [...(config.search?.(item) ?? [item.name]), groups.find((group) => group.id === sectionOf(item))?.name],
+      item.id,
+    );
+  // What is listed while searching: what was found, the row being edited, and
+  // what was added, saved or moved under this search -- which a search is no
+  // reason to drop, nor to have go out of sight the moment it is written --
+  // though none of those is counted as found.
+  const found = (item: T): boolean =>
+    item.id === editing?.id || (kept.search === searchKey && kept.ids.includes(item.id)) || matches(item);
 
   const rows = (list: T[]) =>
     list.map((item) => (editing?.id === item.id ? editorRow(editing) : viewRow(item)));
@@ -806,6 +822,9 @@ export function Table<T extends Item>({
           </tfoot>
         </table>
       </div>
+      <p className="sr-only" role="status">
+        {searching && loaded ? `${items.filter(matches).length} of ${items.length} ${config.plural} found.` : ""}
+      </p>
       <p className="muted empty" hidden={!loaded || items.length > 0}>
         {config.empty}
       </p>

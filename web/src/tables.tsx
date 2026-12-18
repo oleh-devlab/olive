@@ -12,7 +12,7 @@ import {
   type Column,
   type Grouping,
 } from "./columns";
-import { displayDateTime, formatMinutes, isPast, isSoon, skippedUntil } from "./dates";
+import { describeRepeat, displayDateTime, formatMinutes, isPast, isSoon, skippedUntil } from "./dates";
 import type { TableConfig } from "./Table";
 import type { Routine, Task, TimeBlock } from "./types";
 
@@ -140,6 +140,8 @@ export const ROUTINES: TableConfig<Routine> = {
   plural: "routines",
   empty: "No routines yet. Add the first one in the row above.",
   note: PRIORITY_NOTE,
+  // What its row says of it in words: "flexible", "daily", "Mon".
+  search: (routine) => [routine.name, routine.type, routine.repeat, describeRepeat(routine.repeat, routine.weekdays)],
   columns: [
     nameColumn("New routine"),
     routineType,
@@ -163,6 +165,8 @@ export const TIME_BLOCKS: TableConfig<TimeBlock> = {
   noun: "Time block",
   plural: "time blocks",
   empty: "No time blocks yet. Add the first one in the row above.",
+  // A block's name is optional: how it repeats is often all there is to find it by.
+  search: (block) => [block.name, block.repeat, describeRepeat(block.repeat, block.weekdays)],
   columns: [
     nameColumn("(optional)", false),
     repeatColumn([
