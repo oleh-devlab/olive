@@ -52,8 +52,11 @@ def log_tool(modifies_schedule=False):
         # reads it as the 5 its signature asks for.
         wholes = {name: _whole(hint) for name, hint in typing.get_type_hints(func).items()}
 
-        def _read(kwargs):
-            return {key: _as_whole(value, wholes.get(key)) for key, value in kwargs.items()}
+        def _read(self_obj, args, kwargs):
+            bound = sig.bind(self_obj, *args, **kwargs)
+            for key, value in bound.arguments.items():
+                bound.arguments[key] = _as_whole(value, wholes.get(key))
+            return bound.args[1:], bound.kwargs
 
         def _log_call(self_obj, args, kwargs):
             bound_args = sig.bind(self_obj, *args, **kwargs)
@@ -76,7 +79,7 @@ def log_tool(modifies_schedule=False):
 
             @functools.wraps(func)
             async def async_wrapper(self, *args, **kwargs):
-                kwargs = _read(kwargs)
+                args, kwargs = _read(self, args, kwargs)
                 _log_call(self, args, kwargs)
                 return await func(self, *args, **kwargs)
 
@@ -85,7 +88,7 @@ def log_tool(modifies_schedule=False):
 
             @functools.wraps(func)
             def sync_wrapper(self, *args, **kwargs):
-                kwargs = _read(kwargs)
+                args, kwargs = _read(self, args, kwargs)
                 _log_call(self, args, kwargs)
                 return func(self, *args, **kwargs)
 

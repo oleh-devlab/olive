@@ -116,8 +116,10 @@ class TestSpendTaskTime(ProviderTestCase):
     def test_spending_nothing_or_less_is_refused_and_leaves_the_task_alone(self):
         task_id = self.provider.add_task(USER, task(minutes=60))
 
-        for minutes in (0, -5):
-            with self.subTest(minutes=minutes), self.assertRaisesRegex(ValueError, "minutes must be > 0"):
+        for minutes in (0, -5, 10.5, True):
+            with self.subTest(minutes=minutes), self.assertRaisesRegex(
+                ValueError, "minutes must be a whole number above 0"
+            ):
                 self.provider.spend_task_time(USER, task_id, minutes)
 
         self.assertEqual(self.provider.get_task(USER, task_id).duration, datetime.timedelta(minutes=60))
@@ -125,7 +127,7 @@ class TestSpendTaskTime(ProviderTestCase):
     def test_the_minutes_are_checked_before_the_task_is_looked_for(self):
         # So `/task spend` says what is wrong with what was typed, whichever
         # id it was typed against.
-        with self.assertRaisesRegex(ValueError, "minutes must be > 0"):
+        with self.assertRaisesRegex(ValueError, "minutes must be a whole number above 0"):
             self.provider.spend_task_time(USER, 999, 0)
 
     def test_a_task_that_is_not_there_says_so_in_its_own_type(self):
@@ -137,7 +139,7 @@ class TestSpendTaskTime(ProviderTestCase):
 
     def test_the_agent_gets_the_same_answer(self):
         task_id = self.provider.add_task(USER, task(minutes=60))
-        with self.assertRaisesRegex(ValueError, "minutes must be > 0"):
+        with self.assertRaisesRegex(ValueError, "minutes must be a whole number above 0"):
             ScheduleAgentTools(USER).spend_task_time(task_id, 0)
 
 
@@ -509,11 +511,22 @@ class TestWhatIsTyped(ProviderTestCase):
             self.provider.add_task(USER, {**task(), "colour": "red"})
 
     def test_a_whole_number_the_model_spells_as_a_fraction_is_read_whole(self):
-        ScheduleAgentTools(USER).add_task("Write", 30.0, priority=5.0)
+        ScheduleAgentTools(USER).add_task("Write", 30.0, "", 5.0)
         stored = self.provider.list_tasks(USER)[0]
         self.assertEqual((stored.duration, stored.priority), (datetime.timedelta(minutes=30), 5))
         with self.assertRaises(ScheduleValidationError):
             ScheduleAgentTools(USER).add_task("Write", 30, priority=5.5)
+
+    def test_a_length_is_whole_minutes_or_refused(self):
+        # Stored in minutes: half of one would be cut off without a word.
+        for fields in ({"duration": 30.5}, {"break_duration": 0.5}, {"max_chunk_duration": 20.5}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ScheduleValidationError, "whole number"):
+                self.provider.add_task(
+                    USER, {**task(), **{k: datetime.timedelta(minutes=v) for k, v in fields.items()}}
+                )
+        with self.assertRaisesRegex(ScheduleValidationError, "whole number"):
+            ScheduleAgentTools(USER).add_task("Write", 30.5)
+        self.assertEqual(self.provider.list_tasks(USER), [])
 
     def test_days_named_alone_make_a_routine_weekly(self):
         routine_id = self.provider.add_routine(USER, routine())

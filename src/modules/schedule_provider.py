@@ -398,11 +398,18 @@ def _description(text: object) -> str:
     return text
 
 
+def _whole_minutes(value: datetime.timedelta, what: str):
+    """A length is stored in minutes: any part of one would be cut off on the way to the disk, without a word."""
+    if value % datetime.timedelta(minutes=1):
+        raise ScheduleValidationError(f"{what} must be a whole number of minutes.")
+
+
 def _duration(value: object, noun: str):
     if not isinstance(value, datetime.timedelta):
         raise ScheduleValidationError(f"{noun} duration is required.")
     if value <= datetime.timedelta(0):
         raise ScheduleValidationError(f"{noun} duration must be greater than 0.")
+    _whole_minutes(value, f"{noun} duration")
 
 
 def _priority(value: object):
@@ -413,6 +420,7 @@ def _priority(value: object):
 def _break(value: object):
     if not isinstance(value, datetime.timedelta) or value < datetime.timedelta(0):
         raise ScheduleValidationError("A break cannot be shorter than 0 minutes.")
+    _whole_minutes(value, "A break")
 
 
 def _sessions(longest: object, shortest: object):
@@ -420,6 +428,8 @@ def _sessions(longest: object, shortest: object):
     for value, which in ((longest, "longest"), (shortest, "shortest")):
         if value is not None and (not isinstance(value, datetime.timedelta) or value <= datetime.timedelta(0)):
             raise ScheduleValidationError(f"The {which} session must be longer than 0 minutes.")
+        if value is not None:
+            _whole_minutes(value, f"The {which} session")
     if longest is not None and shortest is not None and shortest > longest:
         raise ScheduleValidationError("The shortest session cannot be longer than the longest.")
 
@@ -1197,8 +1207,9 @@ class ScheduleProvider:
         return count
 
     def spend_task_time(self, user_id: int, task_id: int, minutes: int) -> tuple[bool, int]:
-        if minutes <= 0:
-            raise ValueError("minutes must be > 0.")
+        # Whole, as the task's length is stored: a fraction would be written into it as it came.
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
+            raise ValueError("minutes must be a whole number above 0.")
 
         data = self._load_data(user_id)
         target_idx = -1
