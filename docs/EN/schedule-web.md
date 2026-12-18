@@ -53,10 +53,11 @@ Below the calendar and the timer, across the whole width, is a card of three tab
 - Priority, a deadline that has passed (red) or comes within two days (yellow), the items a row comes after and a routine's skip are shown as badges, and a routine's type in the colour the calendar draws it in.
 - ✕ deletes the item, and removes it from other items' dependencies.
 - Tasks: ⏱ logs minutes spent, like `/task spend`; once the time runs out, the task moves to the history.
+- Tasks can be kept in folders. **New folder** above the table makes one; from then on the tasks are listed under a heading per folder, each with how many it holds, and those in none last, under "No folder". A heading folds its folder away (only for the open page), its + brings up the new row in that folder, ✎ renames it and ✕ deletes it — its tasks stay, in no folder. A row being edited picks its folder beside its name, and the new row stays in the folder it last added to. Folders are only for reading the list: the schedule does not change with them and is not recalculated. Tasks added or edited from Discord or by the agent keep the folder they are in.
 - Routines: ⏭ skips a routine up to and including the date you pick, like `/routine skip`. Editing the row leaves the skip as it is.
 - Time blocks: a one-off block takes a date and time, a daily or weekly one only a time of day. An end before the start means the block runs past midnight.
 
-A row is checked by the same validators as `/task add`, `/routine add_*` and `/timeblock add`, and the limits on how many items there may be are kept by the provider itself, the same for the commands, the agent and the page. Saving a row replaces the whole item, so a cleared cell (description, deadline, dependencies) really is cleared.
+A row is checked by the same validators as `/task add`, `/routine add_*` and `/timeblock add`, and the limits on how many items there may be are kept by the provider itself, the same for the commands, the agent and the page; so is the rule that a task can only be in a folder that exists. Saving a row replaces the whole item, so a cleared cell (description, deadline, dependencies) really is cleared.
 
 ## Changing the page
 

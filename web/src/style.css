@@ -281,6 +281,31 @@ main {
   font-size: 12.5px;
 }
 
+/* A tab's hint, with what the tab offers besides its table beside it. */
+.hint-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.hint-row .hint {
+  flex: 1;
+  margin: 0;
+}
+
+.hint-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hint-row .icon {
+  width: 14px;
+  height: 14px;
+}
+
 .error {
   color: var(--danger);
 }
@@ -644,6 +669,40 @@ tr.saving {
   opacity: 0.6;
 }
 
+/* A group's heading, such as a folder's: the row that folds it away. */
+tbody tr.group-head,
+tbody tr.group-head:hover {
+  background: var(--surface-2);
+}
+
+.group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: -4px;
+  padding: 1px 4px;
+  font-weight: 650;
+}
+
+button.group-toggle {
+  color: var(--text);
+}
+
+.group-toggle .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+
+.group-toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.group-empty td {
+  font-size: 12.5px;
+}
+
 tfoot tr.new {
   background: var(--surface-2);
 }
@@ -818,6 +877,17 @@ select {
   min-width: 150px;
 }
 
+/* A task's name and its folder, side by side in the name's cell. */
+.with-folder {
+  display: flex;
+  gap: 4px;
+}
+
+.in-folder {
+  flex-shrink: 0;
+  max-width: 140px;
+}
+
 .in-datetime {
   width: auto;
 }
@@ -913,6 +983,10 @@ dialog::backdrop {
 dialog input {
   width: auto;
   padding: 4px 8px;
+}
+
+#folder-name {
+  width: 100%;
 }
 
 .dialog-actions {

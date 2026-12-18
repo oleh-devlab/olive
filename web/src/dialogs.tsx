@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { localToday, storedDate } from "./dates";
-import type { Routine, Task } from "./types";
+import type { Folder, Routine, Task } from "./types";
 
 // Each dialog opens when it is given an item and reports back once, when it
 // closes: with what was entered, or null when it was cancelled.
@@ -38,6 +38,46 @@ export function SpendDialog({ task, onDone }: { task: Task | null; onDone: (minu
           </button>
           <button type="submit" value="ok" className="primary">
             Save
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+// A folder to name: a new one, with no id yet, or one being renamed.
+export type Naming = { folder: Folder | null; name: string };
+
+export function FolderDialog({ naming, onDone }: { naming: Naming | null; onDone: (name: string | null) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const name = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!naming || !dialog.current || !name.current) return;
+    name.current.value = naming.name;
+    dialog.current.returnValue = "";
+    dialog.current.showModal();
+    name.current.select();
+  }, [naming]);
+
+  return (
+    <dialog
+      id="folder-dialog"
+      ref={dialog}
+      onClose={() => {
+        const value = name.current?.value.trim() ?? "";
+        onDone(dialog.current?.returnValue === "ok" && value ? value : null);
+      }}
+    >
+      <form method="dialog">
+        <p>{naming?.folder ? `Rename the folder “${naming.folder.name}” to:` : "Name the new folder:"}</p>
+        <input id="folder-name" ref={name} type="text" maxLength={100} required />
+        <div className="dialog-actions">
+          <button type="submit" value="cancel" formNoValidate>
+            Cancel
+          </button>
+          <button type="submit" value="ok" className="primary">
+            {naming?.folder ? "Rename" : "Create"}
           </button>
         </div>
       </form>

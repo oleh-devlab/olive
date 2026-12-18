@@ -7,12 +7,13 @@ from pathlib import Path
 import settings
 
 from core.personal_channels import PersonalChannelRegistry
-from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError
+from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError, ScheduleValidationError
 from modules.schedule_models import (
     REPEAT_DAILY,
     REPEAT_ONCE,
     REPEAT_WEEKLY,
     CompletedTask,
+    Folder,
     Routine,
     Task,
     TimeBlock,
@@ -68,6 +69,10 @@ def max_routines_per_user() -> int:
 
 def max_timeblocks_per_user() -> int:
     return getattr(settings, "schedule_max_timeblocks_per_user", 50)
+
+
+def max_folders_per_user() -> int:
+    return getattr(settings, "schedule_max_folders_per_user", 30)
 
 
 def get_schedule_channels_file() -> Path:
@@ -147,37 +152,43 @@ def task_to_dict(task: Task) -> dict:
         "min_chunk_duration": _serialize_timedelta(task.min_chunk_duration),
         "max_chunk_duration": _serialize_timedelta(task.max_chunk_duration),
         "break_duration": _serialize_timedelta(task.break_duration),
+        "folder_id": task.folder_id,
+    }
+
+
+def _task_fields(d: dict) -> dict:
+    """A stored task's fields, read once for an open task and a completed one alike."""
+    return {
+        "id": d.get("id"),
+        "name": d.get("name", ""),
+        "depends_on": d.get("depends_on", []),
+        "description": d.get("description", ""),
+        "duration": _deserialize_timedelta(d.get("duration", 0)) or datetime.timedelta(minutes=0),
+        "deadline": _deserialize_datetime(d.get("deadline")),
+        "priority": d.get("priority", 0),
+        "min_chunk_duration": _deserialize_timedelta(d.get("min_chunk_duration")),
+        "max_chunk_duration": _deserialize_timedelta(d.get("max_chunk_duration")),
+        "break_duration": _deserialize_timedelta(d.get("break_duration", 0)) or datetime.timedelta(minutes=0),
+        # Absent from every task stored before there were folders: in none.
+        "folder_id": d.get("folder_id"),
     }
 
 
 def _dict_to_task(d: dict) -> Task:
-    return Task(
-        id=d.get("id"),
-        name=d.get("name", ""),
-        depends_on=d.get("depends_on", []),
-        description=d.get("description", ""),
-        duration=_deserialize_timedelta(d.get("duration", 0)) or datetime.timedelta(minutes=0),
-        deadline=_deserialize_datetime(d.get("deadline")),
-        priority=d.get("priority", 0),
-        min_chunk_duration=_deserialize_timedelta(d.get("min_chunk_duration")),
-        max_chunk_duration=_deserialize_timedelta(d.get("max_chunk_duration")),
-        break_duration=_deserialize_timedelta(d.get("break_duration", 0)) or datetime.timedelta(minutes=0),
-    )
+    return Task(**_task_fields(d))
 
 
 def _dict_to_completed_task(d: dict) -> CompletedTask:
-    return CompletedTask(
-        id=d.get("id"),
-        name=d.get("name", ""),
-        depends_on=d.get("depends_on", []),
-        description=d.get("description", ""),
-        duration=_deserialize_timedelta(d.get("duration", 0)) or datetime.timedelta(minutes=0),
-        deadline=_deserialize_datetime(d.get("deadline")),
-        priority=d.get("priority", 0),
-        min_chunk_duration=_deserialize_timedelta(d.get("min_chunk_duration")),
-        max_chunk_duration=_deserialize_timedelta(d.get("max_chunk_duration")),
-        break_duration=_deserialize_timedelta(d.get("break_duration", 0)) or datetime.timedelta(minutes=0),
-    )
+    return CompletedTask(**_task_fields(d))
+
+
+def folder_to_dict(folder: Folder) -> dict:
+    """A folder in the shape it is stored in -- and handed to the web editor in."""
+    return {"id": folder.id, "name": folder.name}
+
+
+def _dict_to_folder(d: dict) -> Folder:
+    return Folder(id=d.get("id"), name=d.get("name", ""))
 
 
 def timeblock_to_dict(block: TimeBlock) -> dict:
@@ -297,11 +308,18 @@ class ScheduleProvider:
         except Exception:
             return {"tasks": [], "time_blocks": [], "routines": [], "completed_tasks": []}
 
-    def _save_data(self, user_id: int, data: dict):
+    def _save_data(self, user_id: int, data: dict, affects_solve: bool = True):
+        """Writes the user's schedule file.
+
+        A write the solve cannot tell apart -- folders, which only group tasks
+        for the person reading them -- passes `affects_solve=False`, so it keeps
+        the last solve rather than stopping one under way and solving again.
+        """
         filepath = get_schedule_file(user_id)
         with open(filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
-        _data_changed(user_id)
+        if affects_solve:
+            _data_changed(user_id)
 
     channels = channels_registry
 
@@ -388,9 +406,16 @@ class ScheduleProvider:
         ):
             raise ValueError("min_chunk_duration must be > 0 and <= max_chunk_duration.")
 
+    @staticmethod
+    def _check_folder(data: dict, folder_id: int | None):
+        """A task is in no folder or in one that exists -- whoever puts it there."""
+        if folder_id is not None and not any(f.get("id") == folder_id for f in data.get("folders", [])):
+            raise ScheduleValidationError(f"Folder {folder_id} does not exist.")
+
     def add_task(self, user_id: int, task: Task) -> int:
         self._validate_task(task)
         data = self._load_data(user_id)
+        self._check_folder(data, task.folder_id)
 
         # Held here rather than by each caller: `/task add`, the agent and the
         # web editor all add through this, and the agent used to skip it.
@@ -492,12 +517,78 @@ class ScheduleProvider:
         self._validate_task(task)
 
         data = self._load_data(user_id)
+        self._check_folder(data, task.folder_id)
         for i, t in enumerate(data["tasks"]):
             if t.get("id") == task_id:
                 data["tasks"][i] = task_to_dict(task)
                 break
 
         self._save_data(user_id, data)
+        return True
+
+    def _check_folder_name(self, data: dict, folder: Folder):
+        if not folder.name.strip():
+            raise ScheduleValidationError("Folder name cannot be empty.")
+        # Two folders by one name could not be told apart where a task picks one.
+        for other in data.get("folders", []):
+            if other.get("id") != folder.id and other.get("name", "").casefold() == folder.name.casefold():
+                raise ScheduleValidationError(f"There is already a folder named “{folder.name}”.")
+
+    def add_folder(self, user_id: int, folder: Folder) -> int:
+        data = self._load_data(user_id)
+        folders = data.setdefault("folders", [])
+
+        max_folders = max_folders_per_user()
+        if len(folders) >= max_folders:
+            raise ScheduleLimitError(f"You have reached the maximum limit of {max_folders} folders.")
+
+        folder.id = max((f.get("id", 0) for f in folders), default=0) + 1
+        self._check_folder_name(data, folder)
+        folders.append(folder_to_dict(folder))
+        self._save_data(user_id, data, affects_solve=False)
+        return folder.id
+
+    def list_folders(self, user_id: int) -> list[Folder]:
+        data = self._load_data(user_id)
+        return [_dict_to_folder(f) for f in data.get("folders", [])]
+
+    def get_folder(self, user_id: int, folder_id: int) -> Folder | None:
+        for folder in self.list_folders(user_id):
+            if folder.id == folder_id:
+                return folder
+        return None
+
+    def edit_folder(self, user_id: int, folder_id: int, **kwargs) -> bool:
+        folder = self.get_folder(user_id, folder_id)
+        if not folder:
+            return False
+
+        if "name" in kwargs:
+            folder.name = kwargs["name"]
+
+        data = self._load_data(user_id)
+        self._check_folder_name(data, folder)
+        for i, f in enumerate(data["folders"]):
+            if f.get("id") == folder_id:
+                data["folders"][i] = folder_to_dict(folder)
+                break
+
+        self._save_data(user_id, data, affects_solve=False)
+        return True
+
+    def remove_folder(self, user_id: int, folder_id: int) -> bool:
+        """Its tasks stay, in no folder -- completed ones too, so none points at a folder that is gone."""
+        data = self._load_data(user_id)
+        folders = data.get("folders", [])
+        if not any(f.get("id") == folder_id for f in folders):
+            return False
+
+        data["folders"] = [f for f in folders if f.get("id") != folder_id]
+        for t in data.get("tasks", []) + data.get("completed_tasks", []):
+            if t.get("folder_id") == folder_id:
+                t["folder_id"] = None
+
+        self._save_data(user_id, data, affects_solve=False)
         return True
 
     def add_time_block(self, user_id: int, block: TimeBlock) -> int:

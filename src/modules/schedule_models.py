@@ -16,11 +16,21 @@ from modules.automatic_timetable_py.src.data_structs import (
 class Task(BaseTask):
     """
     Olive-specific Task model that extends the scheduling core's Task
-    with an ID and description.
+    with what only a person reads: an ID, a description, and the folder it is
+    kept in. The solver is handed these too and has no use for them.
     """
 
     id: int | None = None
     description: str = ""
+    folder_id: int | None = None
+
+
+@dataclass
+class Folder:
+    """A named group of tasks, for the person keeping them: the solver never sees one."""
+
+    name: str
+    id: int | None = None
 
 
 # Alias

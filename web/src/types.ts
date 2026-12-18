@@ -8,6 +8,8 @@ export interface Item {
 
 export interface Task extends Item {
   description: string;
+  // The folder it is kept in, or null for none.
+  folder_id: number | null;
   duration: number;
   priority: number;
   deadline: string | null;
@@ -36,6 +38,9 @@ export interface TimeBlock extends Item {
   end: string;
   weekdays?: number[];
 }
+
+// A named group of tasks (schedule_provider.folder_to_dict).
+export type Folder = Item;
 
 export interface Limits {
   max_items?: number;

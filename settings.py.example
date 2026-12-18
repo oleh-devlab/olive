@@ -98,6 +98,7 @@ schedule_skipped_routine_collapse_threshold = 3
 schedule_max_tasks_per_user = 100
 schedule_max_routines_per_user = 20
 schedule_max_timeblocks_per_user = 50
+schedule_max_folders_per_user = 30
 schedule_max_channels_per_guild = 5
 
 # --- Schedule web editor ---

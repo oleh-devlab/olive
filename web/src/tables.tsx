@@ -8,6 +8,7 @@ import {
   repeatColumn,
   text,
   textColumn,
+  withFolder,
   type Column,
 } from "./columns";
 import { skippedUntil } from "./dates";
@@ -26,8 +27,9 @@ export const TASKS: TableConfig<Task> = {
   plural: "tasks",
   empty: "No tasks yet. Add the first one in the row above.",
   note: PRIORITY_NOTE,
+  grouping: { listKey: "folders", of: (task) => task.folder_id, draftKey: "folder_id", none: "No folder" },
   columns: [
-    nameColumn("New task"),
+    withFolder(nameColumn("New task")),
     numberColumn("duration", "Duration", { min: 1, title: "Minutes still left" }),
     priorityColumn(PRIORITY_TITLE),
     deadlineColumn(),

@@ -800,6 +800,75 @@ class TestTimeBlockTable(SignedInTestCase):
         self.assertEqual(self.provider.list_time_blocks(USER), [])
 
 
+class TestFolders(SignedInTestCase):
+    async def folders(self) -> list[dict]:
+        return await self.listing("/api/folders", "folders")
+
+    async def add_folder(self, name: str = "Work") -> dict:
+        response = await self.client.post("/api/folders", json={"name": name})
+        self.assertEqual(response.status, 201, await response.text())
+        return await response.json()
+
+    async def test_a_folder_is_listed_on_its_own_and_with_the_tasks_it_groups(self):
+        created = await self.add_folder()
+
+        self.assertEqual(await self.folders(), [created])
+        self.assertEqual(await self.listing("/api/tasks", "folders"), [created])
+        # Nothing the solver places has changed, so Discord is not redrawn.
+        self.assertEqual(self.redrawn, [])
+
+    async def test_a_task_row_puts_the_task_in_a_folder_and_saves_back_unchanged(self):
+        work = await self.add_folder()
+        created = await (await self.client.post("/api/tasks", json=row(folder_id=work["id"]))).json()
+        self.assertEqual(self.provider.get_task(USER, created["id"]).folder_id, work["id"])
+
+        [listed] = await self.tasks()
+        self.assertEqual(listed["folder_id"], work["id"])
+        self.assertEqual((await self.client.put(f"/api/tasks/{created['id']}", json=listed)).status, 200)
+        self.assertEqual(await self.tasks(), [listed])
+
+        # A row without one takes the task out of it: a row is the whole task.
+        await self.client.put(f"/api/tasks/{created['id']}", json=row())
+        self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
+
+    async def test_a_task_cannot_go_into_a_folder_that_is_not_there(self):
+        await self.assert_all_refused(
+            "/api/tasks",
+            {"missing folder": row(folder_id=5), "folder as text": row(folder_id="5")},
+        )
+        self.assertEqual(self.provider.list_tasks(USER), [])
+
+    async def test_folder_rows_the_provider_refuses_are_refused(self):
+        await self.add_folder("Work")
+        await self.assert_all_refused(
+            "/api/folders",
+            {"empty name": {"name": " "}, "taken name": {"name": "work"}, "no name": {}},
+        )
+        self.assertEqual(len(await self.folders()), 1)
+
+    async def test_renaming_and_removing_a_folder(self):
+        work = await self.add_folder()
+        created = await (await self.client.post("/api/tasks", json=row(folder_id=work["id"]))).json()
+        self.redrawn.clear()
+
+        response = await self.client.put(f"/api/folders/{work['id']}", json={"name": "Job"})
+        self.assertEqual(await response.json(), {"id": work["id"], "name": "Job"})
+
+        self.assertEqual((await self.client.delete(f"/api/folders/{work['id']}")).status, 204)
+        self.assertEqual(await self.folders(), [])
+        self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
+        self.assertEqual(self.redrawn, [])
+
+        self.assertEqual((await self.client.put(f"/api/folders/{work['id']}", json={"name": "X"})).status, 404)
+        self.assertEqual((await self.client.delete(f"/api/folders/{work['id']}")).status, 404)
+
+    async def test_the_folder_limit_holds(self):
+        with mock.patch.object(settings, "schedule_max_folders_per_user", 1, create=True):
+            await self.add_folder("Work")
+            response = await self.client.post("/api/folders", json={"name": "Home"})
+        self.assertEqual(response.status, 409)
+
+
 class FakeRegistry:
     def __init__(self, entries: dict):
         self.entries = entries

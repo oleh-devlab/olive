@@ -12,6 +12,8 @@ export interface Context {
   items: Item[];
   limits: Limits;
   defaults: Defaults;
+  // What a table groups its items into, such as the tasks' folders; none if it does not.
+  groups: Item[];
 }
 
 // What a cell shows: its text, or that and more -- a badge, say -- with a class
@@ -70,6 +72,43 @@ export function nameColumn<T extends Item>(placeholder: string, required = true)
     ),
     read: (draft, row) => {
       row.name = text(draft, "name").trim();
+    },
+  };
+}
+
+// A column with the folder an item is kept in picked beside it while the row
+// is edited -- the name's, which has the room. Shown, the folder is the
+// heading the row sits under, so the cell says nothing more of it.
+export function withFolder<T extends Item & { folder_id: number | null }>(column: Column<T>): Column<T> {
+  return {
+    ...column,
+    init: (item, context) => ({ ...column.init(item, context), folder_id: item?.folder_id?.toString() ?? "" }),
+    edit: (draft, set, context, autoFocus) =>
+      context.groups.length ? (
+        <span className="with-folder">
+          {column.edit(draft, set, context, autoFocus)}
+          <select
+            className="in-folder"
+            title="Folder"
+            aria-label="Folder"
+            value={text(draft, "folder_id")}
+            onChange={(e) => set({ folder_id: e.target.value })}
+          >
+            <option value="">No folder</option>
+            {context.groups.map((folder) => (
+              <option key={folder.id} value={folder.id}>
+                {folder.name}
+              </option>
+            ))}
+          </select>
+        </span>
+      ) : (
+        column.edit(draft, set, context, autoFocus)
+      ),
+    read: (draft, row) => {
+      column.read(draft, row);
+      const folder = text(draft, "folder_id");
+      row.folder_id = folder ? Number(folder) : null;
     },
   };
 }

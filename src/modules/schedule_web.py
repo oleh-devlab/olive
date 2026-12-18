@@ -1,4 +1,4 @@
-"""The schedule's tasks, routines and time blocks as tables in a browser, signed in with Discord.
+"""The schedule's tasks, routines, time blocks and folders as tables in a browser, signed in with Discord.
 
 A second front door to the same data, not a copy of it: every write goes
 through `ScheduleProvider` into the file `/task`, `/routine`, `/timeblock` and
@@ -34,9 +34,11 @@ from aiohttp import web
 from core.web_auth import DiscordOAuth, OAuthError, SessionSigner, new_state
 from modules.schedule_engine import get_solved_schedule
 from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError, ScheduleValidationError
-from modules.schedule_models import Routine, SolvedSchedule, Task, TimeBlock
+from modules.schedule_models import Folder, Routine, SolvedSchedule, Task, TimeBlock
 from modules.schedule_provider import (
     ScheduleProvider,
+    folder_to_dict,
+    max_folders_per_user,
     max_routines_per_user,
     max_tasks_per_user,
     max_timeblocks_per_user,
@@ -216,6 +218,8 @@ def task_from_json(row: object, user_id: int, item_id: int | None = None) -> Tas
         **optional,
     )
     task.depends_on = _dependencies(row, user_id, item_id, "task")
+    # Whether that folder exists is the provider's to say, for every caller.
+    task.folder_id = _whole_number(row, "folder_id")
     return task
 
 
@@ -240,6 +244,11 @@ def routine_from_json(row: object, user_id: int, item_id: int | None = None) -> 
     )
     routine.depends_on = _dependencies(row, user_id, item_id, "routine")
     return routine
+
+
+def folder_from_json(row: object, user_id: int, item_id: int | None = None) -> Folder:
+    """One folder row: a name, and nothing else."""
+    return Folder(name=clean_text(_name(_object(row), "Folder")))
 
 
 def timeblock_from_json(row: object, user_id: int, item_id: int | None = None) -> TimeBlock:
@@ -268,6 +277,8 @@ class ItemKind:
     remove: Callable[[int, int], bool]
     # Stored fields a row does not replace when it is saved over an item.
     kept_on_edit: tuple[str, ...] = ("id",)
+    # Whether a write changes the schedule, and so redraws the Discord message.
+    changes_schedule: bool = True
 
     def replaced_fields(self, item: object) -> dict:
         return {
@@ -388,6 +399,16 @@ class ScheduleWebApp:
                 provider.edit_time_block,
                 provider.remove_time_block,
             ),
+            "folders": ItemKind(
+                "Folder",
+                folder_from_json,
+                folder_to_dict,
+                provider.add_folder,
+                provider.get_folder,
+                provider.edit_folder,
+                provider.remove_folder,
+                changes_schedule=False,
+            ),
         }
 
     def make_app(self) -> web.Application:
@@ -403,6 +424,7 @@ class ScheduleWebApp:
             web.get("/api/tasks", self.list_tasks),
             web.get("/api/routines", self.list_routines),
             web.get("/api/time-blocks", self.list_time_blocks),
+            web.get("/api/folders", self.list_folders),
             web.post(r"/api/tasks/{item_id:\d+}/spend", self.spend_task),
             web.post(r"/api/routines/{item_id:\d+}/skip", self.skip_routine),
             web.static("/static", self.static_dir),
@@ -604,6 +626,8 @@ class ScheduleWebApp:
             {
                 "tasks": [task_to_dict(t) for t in self.provider.list_tasks(user_id)],
                 "completed": [task_to_dict(t) for t in self.provider.list_completed_tasks(user_id)],
+                # What the tasks are grouped by, read in the same request as them.
+                "folders": [folder_to_dict(f) for f in self.provider.list_folders(user_id)],
                 "limits": {
                     "max_items": max_tasks_per_user(),
                     "name_length": MAX_NAME_LENGTH,
@@ -633,6 +657,20 @@ class ScheduleWebApp:
             }
         )
 
+    async def list_folders(self, request: web.Request) -> web.Response:
+        user_id = self._user_id(request)
+        return web.json_response(
+            {
+                "folders": [folder_to_dict(f) for f in self.provider.list_folders(user_id)],
+                "limits": {"max_items": max_folders_per_user(), "name_length": MAX_NAME_LENGTH},
+                "defaults": {},
+            }
+        )
+
+    def _kind_changed(self, kind: ItemKind, user_id: int):
+        if kind.changes_schedule:
+            self._changed(user_id)
+
     async def create_item(self, kind: ItemKind, request: web.Request) -> web.Response:
         user_id = self._user_id(request)
         row = await self._json_body(request)
@@ -641,7 +679,7 @@ class ScheduleWebApp:
             item = kind.from_json(row, user_id)
             kind.add(user_id, item)
 
-        self._changed(user_id)
+        self._kind_changed(kind, user_id)
         return web.json_response(kind.to_dict(item), status=201)
 
     async def update_item(self, kind: ItemKind, request: web.Request) -> web.Response:
@@ -656,7 +694,7 @@ class ScheduleWebApp:
         if not found:
             raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
 
-        self._changed(user_id)
+        self._kind_changed(kind, user_id)
         return web.json_response(kind.to_dict(kind.get(user_id, item_id)))
 
     async def delete_item(self, kind: ItemKind, request: web.Request) -> web.Response:
@@ -666,7 +704,7 @@ class ScheduleWebApp:
         if not kind.remove(user_id, item_id):
             raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
 
-        self._changed(user_id)
+        self._kind_changed(kind, user_id)
         return web.Response(status=204)
 
     async def spend_task(self, request: web.Request) -> web.Response:

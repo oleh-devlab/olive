@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "./api";
-import { SkipDialog, SpendDialog } from "./dialogs";
-import { LogOut, Logo, SkipForward, Stopwatch } from "./icons";
+import { FolderDialog, SkipDialog, SpendDialog, type Naming } from "./dialogs";
+import { Close, LogOut, Logo, Pencil, Plus, SkipForward, Stopwatch } from "./icons";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Button, Table } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
 import { TimerPanel } from "./TimerPanel";
-import type { Listing, Me, Routine, SolvedSchedule, Task } from "./types";
+import type { Folder, Listing, Me, Routine, SolvedSchedule, Task } from "./types";
 
 // What `/oauth/callback` sends back in `?error=` when signing in did not work.
 export const LOGIN_ERRORS: Record<string, string> = {
@@ -155,6 +155,7 @@ export default function App({ loginError }: { loginError?: string }) {
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [spending, setSpending] = useState<Task | null>(null);
   const [skipping, setSkipping] = useState<Routine | null>(null);
+  const [naming, setNaming] = useState<Naming | null>(null);
   const [tasksVersion, setTasksVersion] = useState(0);
   const [routinesVersion, setRoutinesVersion] = useState(0);
   const [scheduleVersion, setScheduleVersion] = useState(0);
@@ -269,6 +270,35 @@ export default function App({ loginError }: { loginError?: string }) {
       setRoutinesVersion((version) => version + 1);
       dataChanged();
       notify(`Routine #${routine.id} is skipped up to and including ${resumeAfter}.`);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  // Folders group the tasks and change nothing in the schedule, so only the
+  // task table reads them again.
+  async function nameFolder(folder: Folder | null, name: string) {
+    try {
+      if (folder) {
+        await api("PUT", `/api/folders/${folder.id}`, { name });
+        notify(`Folder “${folder.name}” renamed to “${name}”.`);
+      } else {
+        await api("POST", "/api/folders", { name });
+        notify(`Folder “${name}” created.`);
+      }
+      setTasksVersion((version) => version + 1);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  async function deleteFolder(folder: Folder, inside: number) {
+    const left = inside ? ` Its ${inside} task${inside === 1 ? "" : "s"} will stay, in no folder.` : "";
+    if (!window.confirm(`Delete the folder “${folder.name}”?${left}`)) return;
+    try {
+      await api("DELETE", `/api/folders/${folder.id}`);
+      setTasksVersion((version) => version + 1);
+      notify(`Folder “${folder.name}” deleted.`);
     } catch (error) {
       fail(error);
     }
@@ -394,10 +424,17 @@ export default function App({ loginError }: { loginError?: string }) {
               </div>
 
               <div id="tab-tasks" role="tabpanel" hidden={tab !== "tasks"}>
-                <p className="muted hint">
-                  The schedule above and the one in Discord are recalculated as soon as you save. Duration is the time
-                  still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot choose.
-                </p>
+                <div className="hint-row">
+                  <p className="muted hint">
+                    The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
+                    time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
+                    choose.
+                  </p>
+                  <button type="button" onClick={() => setNaming({ folder: null, name: "" })}>
+                    <Plus />
+                    New folder
+                  </button>
+                </div>
                 <Table
                   config={TASKS}
                   notify={notify}
@@ -408,6 +445,21 @@ export default function App({ loginError }: { loginError?: string }) {
                   renewOnVersion
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
+                  )}
+                  groupActions={(folder, inside) => (
+                    <>
+                      <Button
+                        icon={<Pencil />}
+                        title="Rename the folder"
+                        onClick={() => setNaming({ folder, name: folder.name })}
+                      />
+                      <Button
+                        icon={<Close />}
+                        title="Delete the folder"
+                        className="danger"
+                        onClick={() => void deleteFolder(folder, inside.length)}
+                      />
+                    </>
                   )}
                 />
                 <details id="history">
@@ -464,6 +516,13 @@ export default function App({ loginError }: { loginError?: string }) {
         onDone={(minutes) => {
           if (spending && minutes !== null) void spend(spending, minutes);
           setSpending(null);
+        }}
+      />
+      <FolderDialog
+        naming={naming}
+        onDone={(name) => {
+          if (naming && name !== null) void nameFolder(naming.folder, name);
+          setNaming(null);
         }}
       />
       <SkipDialog
