@@ -141,7 +141,7 @@ export const ROUTINES: TableConfig<Routine> = {
   empty: "No routines yet. Add the first one in the row above.",
   note: PRIORITY_NOTE,
   // What its row says of it in words: "flexible", "daily", "Mon".
-  search: (routine) => [routine.name, routine.type, describeRepeat(routine.repeat, routine.weekdays)],
+  search: (routine) => [routine.name, routine.type, routine.repeat, describeRepeat(routine.repeat, routine.weekdays)],
   columns: [
     nameColumn("New routine"),
     routineType,
@@ -166,7 +166,7 @@ export const TIME_BLOCKS: TableConfig<TimeBlock> = {
   plural: "time blocks",
   empty: "No time blocks yet. Add the first one in the row above.",
   // A block's name is optional: how it repeats is often all there is to find it by.
-  search: (block) => [block.name, describeRepeat(block.repeat, block.weekdays)],
+  search: (block) => [block.name, block.repeat, describeRepeat(block.repeat, block.weekdays)],
   columns: [
     nameColumn("(optional)", false),
     repeatColumn([
