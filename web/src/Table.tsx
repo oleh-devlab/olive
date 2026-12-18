@@ -24,7 +24,7 @@ import {
   type Row,
   type Shown,
 } from "./columns";
-import { changesOf, clashOf, columnsHolding, draftOf, readRow, rebase, rebaseQuietly, same } from "./edits";
+import { changesOf, clashOf, clashedColumns, draftOf, readRow, rebase, rebaseQuietly, same } from "./edits";
 import { Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
@@ -112,7 +112,10 @@ export function Button(props: { icon: ReactNode; title: string; onClick: () => v
 const CLASH_TITLE =
   "Conflict: this was changed from Discord, by the agent or in another tab while you were editing it. " +
   "The field holds your value, and below it is the one saved now. " +
-  "Save to replace it with yours, or cancel to keep it.";
+  "Save to replace it with yours; cancel drops all your edits in this row.";
+
+// A value cleared elsewhere says so, rather than nothing at all; a nought is a value.
+const orEmpty = (text: ReactNode): ReactNode => (text === "" || text === null || text === undefined ? "(empty)" : text);
 
 function shown(value: Shown): { text: ReactNode; className?: string; title?: string } {
   return typeof value === "object" ? value : { text: value };
@@ -160,6 +163,9 @@ function EditorRow<T extends Item>({
   onCancel: () => void;
 }) {
   const isNew = id === null;
+  // What a clashed cell says is saved now: the item as last listed, which may
+  // have changed again since the row moved onto it.
+  const saved = (context.items as T[]).find((item) => item.id === id) ?? base;
   return (
     <tr
       ref={ref}
@@ -181,9 +187,10 @@ function EditorRow<T extends Item>({
           title={clashes.includes(index) ? CLASH_TITLE : undefined}
         >
           {column.edit(draft, set, context, focusFirst && index === 0)}
-          {base && clashes.includes(index) && (
+          {saved && clashes.includes(index) && (
             <span className="clash-now">
-              Changed elsewhere: {shownText((column.now ?? column.view)(base, context))}
+              <span className="sr-only">Conflict. </span>
+              Changed elsewhere: {orEmpty(shownText((column.now ?? column.view)(saved, context)))}
             </span>
           )}
         </td>
@@ -361,6 +368,13 @@ export function Table<T extends Item>({
     });
   }
 
+  // A row whose save clashed, moved onto the item as it is now, and the
+  // cells to mark in it.
+  function moveClashed(current: Editing<T>, item: T, fields: string[], ctx: Context) {
+    const draft = rebase(columns, current.base, current.draft, item, ctx);
+    return { draft, clashes: clashedColumns(columns, current.base, current.draft, item, draft, fields, ctx) };
+  }
+
   // Sends what the row changes over the item it was typed over, which the
   // server lays over the item as it is now. Refused where a field was changed
   // meanwhile too, the row moves onto the item as it is now, keeping what was
@@ -391,8 +405,7 @@ export function Table<T extends Item>({
             ? {
                 id,
                 base: item,
-                draft: rebase(columns, current.base, current.draft, item, now ?? context),
-                clashes: columnsHolding(columns, current.draft, clash.fields),
+                ...moveClashed(current, item, clash.fields, now ?? context),
               }
             : current,
         );
@@ -402,7 +415,8 @@ export function Table<T extends Item>({
         );
         return;
       }
-      setEditing(null);
+      // Another row opened meanwhile stays open.
+      setEditing((current) => (current?.id === id ? null : current));
       await load();
       onChange?.();
       notify(`${noun} #${id} saved.`);

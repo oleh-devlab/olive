@@ -60,3 +60,13 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 **Why:** the shortest session is worked out when a task is made, from its duration, and not again when the duration it was worked out from changes. Reading a stored task through the creation validator works it out wherever the file left it empty, whichever field the edit changed.
 
 **What the fix should be:** work it out in one place every way of changing a task goes through, whenever the duration or the longest session changes as well as at creation; then test that an edit changing one field of a task made by `/task` or by the agent leaves the others as they were.
+
+## A routine stored with a full date as its time cannot be edited on the page
+
+**Where:** `routine_to_dict` in `src/modules/schedule_provider.py` writes a routine's `time` or `deadline_time` as an ISO timestamp when the routine holds a datetime rather than a time of day -- which nothing in the bot writes today (every validator parses `HH:MM`), but `_dict_to_routine` reads from a file that has one, written by hand or by an earlier version; `routine_from_json` in `src/modules/schedule_web.py` reads every edit through `validate_routine_creation_data`, which takes `HH:MM` only.
+
+**What a user sees:** saving any change to such a routine on the page -- its priority, say -- is refused with "Invalid time format". It was refused before edits were sent as changes too: the row carried the stored timestamp back.
+
+**Why:** the stored spelling is handed out and read back, but the validator knows only the typed one.
+
+**What the fix should be:** rewrite such files to `HH:MM` once, as `src/scripts/migrate_timeblock_repeat.py` does for time blocks, or have `_dict_to_routine` read a timestamp as its time of day so `routine_to_dict` never writes one again.

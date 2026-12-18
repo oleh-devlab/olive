@@ -42,11 +42,53 @@ export function changesOf<T>(columns: Column<T>[], base: T, draft: Draft, contex
 }
 
 // A draft moved onto the item as it is now: what was typed over its base, over
-// the item instead.
+// the item instead. Only what the row would miss: a key a column keeps but does
+// not read as things stand -- the date of a repeating block's end, which
+// follows its start -- is the item's, not one left over from the base.
 export function rebase<T>(columns: Column<T>[], base: T, draft: Draft, item: T, context: Context): Draft {
   const before = draftOf(columns, base, context);
-  const typed = Object.entries(draft).filter(([key, value]) => !same(value, before[key]));
-  return { ...draftOf(columns, item, context), ...Object.fromEntries(typed) };
+  let typed = Object.keys(draft).filter((key) => !same(draft[key], before[key]));
+  try {
+    const row = readRow(columns, draft);
+    typed = typed.filter((key) => {
+      try {
+        return !sameRow(readRow(columns, { ...draft, [key]: before[key] }), row);
+      } catch {
+        return true;
+      }
+    });
+  } catch {
+    // What was typed cannot be read; all of it stays, for the user to see why.
+  }
+  return { ...draftOf(columns, item, context), ...Object.fromEntries(typed.map((key) => [key, draft[key]])) };
+}
+
+// The columns to mark once a draft is moved onto the item after a clash: those
+// holding the fields the server named, and any that, moved, would save
+// something else than the item with the user's changes over it -- a time typed
+// as a fixed routine's start, say, which over a routine made flexible
+// meanwhile would be read as its deadline.
+export function clashedColumns<T>(
+  columns: Column<T>[],
+  base: T,
+  draft: Draft,
+  item: T,
+  moved: Draft,
+  fields: string[],
+  context: Context,
+): number[] {
+  const marked = new Set(columnsHolding(columns, draft, fields));
+  try {
+    const expected = { ...readRow(columns, draftOf(columns, item, context)), ...changesOf(columns, base, draft, context) };
+    columns.forEach((column, index) => {
+      const row: Row = {};
+      column.read(moved, row);
+      if (Object.keys(row).some((key) => !same(row[key], expected[key]))) marked.add(index);
+    });
+  } catch {
+    // Unreadable as typed: the server's fields are all there is to go by.
+  }
+  return [...marked].sort((a, b) => a - b);
 }
 
 // The same, only where nothing the user would want to see is lost by it:

@@ -442,6 +442,18 @@ class TestTaskTable(WebTestCase):
         self.assertEqual(schedule_provider.data_revision(USER), revision)
         self.assertEqual(self.redrawn, [])
 
+    async def test_an_edit_of_a_field_a_task_does_not_have_is_refused(self):
+        created = await (await self.client.post("/api/tasks", json=row())).json()
+        revision = schedule_provider.data_revision(USER)
+        self.redrawn.clear()
+
+        response = await self.edit(f"/api/tasks/{created['id']}", created, {"completed": True, "priority": 5})
+        self.assertEqual(response.status, 400, await response.text())
+        self.assertIn("completed", (await response.json())["error"])
+        self.assertEqual(await self.tasks(), [created])
+        self.assertEqual(schedule_provider.data_revision(USER), revision)
+        self.assertEqual(self.redrawn, [])
+
     async def test_an_edit_needs_the_task_it_was_made_over(self):
         created = await (await self.client.post("/api/tasks", json=row())).json()
         for label, body in (
@@ -764,6 +776,37 @@ class TestRoutineTable(SignedInTestCase):
         self.assertEqual((stored.name, stored.type, stored.time), ("Evening run", "flexible", None))
         self.assertEqual(stored.deadline_time, datetime.time(21, 0))
 
+    async def test_a_time_changed_while_the_routine_turned_flexible_is_a_conflict(self):
+        created = await (await self.client.post("/api/routines", json=routine_row(time="07:00"))).json()
+        # Made flexible from Discord: the time it had is left in the file.
+        self.provider.edit_routine(USER, created["id"], type="flexible", deadline_time=datetime.time(21, 0))
+        [now] = await self.routines()
+
+        response = await self.edit(f"/api/routines/{created['id']}", created, {"time": "08:00"})
+        self.assertEqual(response.status, 409, await response.text())
+        self.assertEqual((await response.json())["conflicts"], ["deadline_time", "time", "type"])
+        self.assertEqual(await self.routines(), [now])
+
+    async def test_days_changed_while_the_routine_turned_daily_are_a_conflict(self):
+        created = await (
+            await self.client.post("/api/routines", json=routine_row(repeat="weekly", weekdays=[0]))
+        ).json()
+        self.provider.edit_routine(USER, created["id"], repeat="daily")
+
+        response = await self.edit(f"/api/routines/{created['id']}", created, {"weekdays": [0, 2]})
+        self.assertEqual(response.status, 409, await response.text())
+        self.assertEqual((await response.json())["conflicts"], ["repeat", "weekdays"])
+
+    async def test_an_edit_leaves_a_skip_made_meanwhile_as_it_is(self):
+        created = await (await self.client.post("/api/routines", json=routine_row())).json()
+        until = (datetime.date.today() + datetime.timedelta(days=2)).strftime("%d.%m.%Y")
+        await self.client.post(f"/api/routines/{created['id']}/skip", json={"resume_after": until})
+
+        # The page's base has no skip; sending none back is no conflict, and lifts nothing.
+        response = await self.edit(f"/api/routines/{created['id']}", created, {"resume_after": None, "priority": 4})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(((await response.json())["resume_after"], (await response.json())["priority"]), (until, 4))
+
     async def test_a_routine_cannot_wait_for_itself(self):
         created = await (await self.client.post("/api/routines", json=routine_row())).json()
         response = await self.edit(f"/api/routines/{created['id']}", created, {"depends_on": [created["id"]]})
@@ -878,6 +921,22 @@ class TestTimeBlockTable(SignedInTestCase):
         stored = self.provider.get_time_block(USER, created["id"])
         self.assertTrue(stored.daily)
         self.assertIsNone(stored.weekdays)
+
+    async def test_an_end_moved_while_the_start_was_moved_elsewhere_is_a_conflict(self):
+        created = await (await self.client.post("/api/time-blocks", json=block_row(name="Dentist"))).json()
+        # Moved from Discord to start at 15:00; the page still has 14:00-15:30.
+        self.provider.edit_time_block(USER, created["id"], start=datetime.datetime(2026, 10, 23, 15, 0, tzinfo=tz))
+        [now] = await self.blocks()
+
+        response = await self.edit(f"/api/time-blocks/{created['id']}", created, {"end": "2026-10-23T14:30"})
+        self.assertEqual(response.status, 409, await response.text())
+        self.assertEqual((await response.json())["conflicts"], ["end", "start"])
+        self.assertEqual(await self.blocks(), [now])
+
+        # A name is no part of when a block is: renamed meanwhile, the bounds still save.
+        response = await self.edit(f"/api/time-blocks/{created['id']}", created, {"name": "Doctor"})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["start"], now["start"])
 
     async def test_the_time_block_limit_holds(self):
         with mock.patch.object(settings, "schedule_max_timeblocks_per_user", 1, create=True):

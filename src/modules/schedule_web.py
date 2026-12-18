@@ -199,9 +199,9 @@ def task_from_json(row: object, user_id: int, item_id: int | None = None) -> Tas
     """
     One table row, read through the validator `/task add` and the agent use.
 
-    A row is the whole item, so an edit is the same read as a creation: what the
-    page sends replaces what is stored, which is what lets a cleared cell clear
-    a field -- something the partial `/task edit` validator cannot express.
+    An edit is the same read as a creation, of the changes laid over the task
+    as stored: the whole of it is read again, which is what lets a cleared cell
+    clear a field -- something the partial `/task edit` validator cannot express.
     """
     row = _object(row)
 
@@ -283,6 +283,9 @@ class ItemKind:
     remove: Callable[[int, int], bool]
     # Stored fields an edit does not replace.
     kept_on_edit: tuple[str, ...] = ("id",)
+    # Fields that only mean something together, so an edit of one clashes with
+    # a change made meanwhile to another (see `conflicts`).
+    linked: tuple[tuple[str, ...], ...] = ()
     # Whether an edit says what changed and over which item, rather than
     # being a row: a row holds every field of the item, and one read before a
     # change made elsewhere would put that change back. A folder's row is its
@@ -338,18 +341,31 @@ def _edit(body: object) -> tuple[dict, dict]:
     return base, changes
 
 
-def conflicts(base: dict, changes: dict, stored: dict) -> list[str]:
+def conflicts(base: dict, changes: dict, stored: dict, linked: tuple[tuple[str, ...], ...] = ()) -> list[str]:
     """
-    The fields an edit changes that were changed since it was read, and to
-    something else: the user changed them over a value they never saw.
+    Where an edit changes what was changed since it was read: the user changed
+    it over something they never saw.
+
+    A field on its own, or a group of `linked` fields that only mean something
+    together -- a block's bounds and how it repeats: an end moved while the
+    start was moved elsewhere is no block either side meant, though each field
+    was changed on one side only. A group clashes when the edit changes any of
+    it to something else than it now holds and any of it was changed since,
+    and then all the fields of it either side changed are named.
 
     Compared as they are spelt. Two spellings of one value -- a deadline with
     its seconds and without -- count as a conflict only where both sides
     changed that field to that same value, and saving again settles it.
     """
-    return sorted(
-        key for key, value in changes.items() if base.get(key) != stored.get(key) and value != stored.get(key)
-    )
+    grouped = {key for group in linked for key in group}
+    groups = [*linked, *((key,) for key in changes.keys() - grouped)]
+    clash = set()
+    for group in groups:
+        mine = {key for key in group if key in changes and changes[key] != stored.get(key)}
+        theirs = {key for key in group if base.get(key) != stored.get(key)}
+        if mine and theirs:
+            clash |= mine | theirs
+    return sorted(clash)
 
 
 @contextlib.contextmanager
@@ -424,6 +440,7 @@ class ScheduleWebApp:
                 provider.edit_routine,
                 provider.remove_routine,
                 kept_on_edit=("id", "resume_after"),
+                linked=(("type", "time", "deadline_time"), ("repeat", "weekdays")),
             ),
             "time-blocks": ItemKind(
                 "Time block",
@@ -433,6 +450,7 @@ class ScheduleWebApp:
                 provider.get_time_block,
                 provider.edit_time_block,
                 provider.remove_time_block,
+                linked=(("start", "end", "repeat", "weekdays"),),
             ),
             "folders": ItemKind(
                 "Folder",
@@ -735,8 +753,13 @@ class ScheduleWebApp:
         with _as_http_errors():
             if kind.edited_by_changes:
                 base, changes = _edit(body)
+                # What an edit can change: what the item stores, and what a
+                # linked field it stores only sometimes -- a block's weekdays.
+                known = stored.keys() | {key for group in kind.linked for key in group}
+                if unknown := sorted(changes.keys() - known):
+                    raise ScheduleValidationError(f"{kind.noun} has no field {', '.join(map(repr, unknown))}.")
                 changes = {key: value for key, value in changes.items() if key not in kind.kept_on_edit}
-                if clash := conflicts(base, changes, stored):
+                if clash := conflicts(base, changes, stored, kind.linked):
                     raise web.HTTPConflict(
                         text=json.dumps(
                             {
