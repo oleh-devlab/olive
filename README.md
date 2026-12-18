@@ -58,11 +58,6 @@ This project relies on the following Git submodules to extend its core functiona
 
 ## Setup Instructions
 
-### Ukrainian
-[Ukrainian version of the initial setup instructions](/docs/UK/setup-instructions.md) located in `docs/UK/setup-instructions.md`.
-
-### English
-
 1. Clone the repository and navigate to its directory:
     ```bash
     git clone https://github.com/oleh-devlab/olive.git
