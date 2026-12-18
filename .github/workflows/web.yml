@@ -18,7 +18,7 @@ on:
 
 jobs:
   check:
-    name: Lint, typecheck and build
+    name: Lint, unit tests, typecheck and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -40,6 +40,9 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Unit tests
+        run: npm test
 
       - name: Typecheck and build
         run: npm run build

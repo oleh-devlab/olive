@@ -68,10 +68,13 @@ npm ci
 npm run watch   # rebuilds into src/static/schedule/ on every save; reload the browser
 npm run lint
 npm run build   # typecheck, then build
+npm test        # unit tests of what the page works out apart from React; no browser, no bot
 npm run e2e     # build, then the page's tests in Chromium (needs the Python requirements and the submodules)
 ```
 
 The bot has to be running with the web editor on for the page to have an API to talk to. The `Schedule Web Page` workflow runs the lint and the build on every push that touches `web/`, and checks that npm, docker and podman build the very same page.
+
+The unit tests in `web/unit/` (Vitest) cover what the page works out apart from React -- the search, what an edit sends and how a draft is carried onto a changed item, read through the tables' real columns, the calendar's arithmetic, the timer, dates -- in a fixed time zone and with the clock set per test. They take a fraction of a second, and the `Schedule Web Page` workflow runs them with the lint.
 
 The page's tests in `web/e2e/` are Playwright scenarios against the real web app: `e2e/server.py` serves the built page and `ScheduleWebApp` over a temporary data directory that is gone when it stops, with no solver behind it and no Discord, and each test signs in as a user of its own (`/__test__/user`, which only that harness has), so the tests run in parallel and share no data. A test reads and writes the user's schedule file directly to stand in for what Discord or another tab changed meanwhile. Timers (a notice's ten seconds, half an hour of nothing happening) run on Playwright's clock, not waited out. `npm run e2e` builds first, so it never tests a page older than the source. The `Schedule Web Page Tests` workflow runs them whenever `web/` or the Python behind the API changes; on a machine with no browser, `npx playwright install chromium` fetches the one the pinned `@playwright/test` expects.
 
