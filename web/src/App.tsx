@@ -2,7 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { ApiError, api } from "./api";
 import { FolderDialog, SkipDialog, SpendDialog, type Naming } from "./dialogs";
-import { Close, LogOut, Logo, Pencil, Plus, SkipForward, Stopwatch } from "./icons";
+import { sectionIds, type Folded } from "./columns";
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Close,
+  LogOut,
+  Logo,
+  Pencil,
+  Plus,
+  SkipForward,
+  Stopwatch,
+} from "./icons";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
@@ -28,12 +39,15 @@ const TABS = [
 // the calendar's toolbar, where it takes no width of its own.
 const STACKED_BELOW_PX = 760;
 const PANEL_PX = 248;
-// The only three things the page keeps in the browser: whether the panel was
-// left folded, how many days the calendar was last set to show, and whether
-// it was told not to scroll inside itself.
+// The only four things the page keeps in the browser: whether the panel was
+// left folded, how many days the calendar was last set to show, whether it
+// was told not to scroll inside itself, and which folders were left folded.
 const PANEL_KEY = "olive.panel";
 const DAYS_KEY = "olive.days";
 const SCROLL_KEY = "olive.scroll";
+// Folder ids are a user's own, so whose they are is part of the key: two
+// people signing in from one browser fold their own folders.
+const foldedKey = (userId: string) => `olive.folded.${userId}`;
 const DAY_CHOICES = [1, 3, 7];
 
 function panelOpenAtStart(): boolean {
@@ -77,6 +91,26 @@ function keepScroll(on: boolean) {
     window.localStorage.setItem(SCROLL_KEY, on ? "on" : "off");
   } catch {
     // Not kept: the next visit scrolls inside again.
+  }
+}
+
+function foldedAtStart(userId: string): Folded {
+  try {
+    const kept: unknown = JSON.parse(window.localStorage.getItem(foldedKey(userId)) ?? "[]");
+    if (Array.isArray(kept)) {
+      return new Set(kept.filter((id): id is number | null => id === null || Number.isInteger(id)));
+    }
+  } catch {
+    // Nothing kept, or nothing readable: all open, then.
+  }
+  return new Set();
+}
+
+function keepFolded(userId: string, folded: Folded) {
+  try {
+    window.localStorage.setItem(foldedKey(userId), JSON.stringify([...folded]));
+  } catch {
+    // Not kept: the next visit opens them all again.
   }
 }
 
@@ -160,8 +194,10 @@ export default function App({ loginError }: { loginError?: string }) {
   const [naming, setNaming] = useState<Naming | null>(null);
   const [tasksReload, setTasksReload] = useState<Reload>({ version: 0, renew: false });
   const [routinesReload, setRoutinesReload] = useState<Reload>({ version: 0, renew: false });
-  // How many folders there are and what one may be, read with the tasks.
-  const [folderCount, setFolderCount] = useState(0);
+  // The folders and what one may be, read with the tasks; which of them are
+  // folded away, kept across visits.
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [folded, setFolded] = useState<Folded>(new Set());
   const [folderLimits, setFolderLimits] = useState<Limits>({});
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
@@ -204,7 +240,7 @@ export default function App({ loginError }: { loginError?: string }) {
     setTasksLoaded(true);
     setTasks(data.tasks as Task[]);
     setCompleted(data.completed as Task[]);
-    setFolderCount((data.folders as Folder[] | undefined)?.length ?? 0);
+    setFolders((data.folders as Folder[] | undefined) ?? []);
     setFolderLimits((data.folder_limits as Limits | undefined) ?? {});
   }, []);
   // Anything the page writes changes what the schedule above the tables shows.
@@ -222,7 +258,9 @@ export default function App({ loginError }: { loginError?: string }) {
     let cancelled = false;
     api<Me>("GET", "/api/me").then(
       (me) => {
-        if (!cancelled) setView({ kind: "app", me });
+        if (cancelled) return;
+        setView({ kind: "app", me });
+        setFolded(foldedAtStart(me.id));
       },
       (error: ApiError) => {
         if (cancelled) return;
@@ -238,6 +276,13 @@ export default function App({ loginError }: { loginError?: string }) {
   useEffect(() => {
     if (view.kind === "app") window.history.replaceState(null, "", `#${tab}`);
   }, [tab, view.kind]);
+
+  // Whatever folds or unfolds them -- a heading, Fold all, a folder gone --
+  // the folded folders are kept as they now are.
+  const userId = view.kind === "app" ? view.me.id : null;
+  useEffect(() => {
+    if (userId) keepFolded(userId, folded);
+  }, [userId, folded]);
 
   async function logout() {
     try {
@@ -322,6 +367,11 @@ export default function App({ loginError }: { loginError?: string }) {
       fail(error);
     }
   }
+
+  // What Fold all folds: every section the tasks are shown in; it unfolds
+  // them all instead once none is open.
+  const sections = TASKS.grouping ? sectionIds(TASKS.grouping, tasks, folders) : [];
+  const anyOpen = sections.some((id) => !folded.has(id));
 
   const counts: Record<string, number | null> = {
     tasks: view.kind === "app" && tasksLoaded ? tasks.length : null,
@@ -460,13 +510,19 @@ export default function App({ loginError }: { loginError?: string }) {
                   <p className="muted hint">
                     The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
-                    choose.{folderCount > 0 && " Drag a task onto a folder to move it there."}
+                    choose.{folders.length > 0 && " Drag a task onto a folder to move it there."}
                   </p>
+                  {folders.length > 0 && (
+                    <button type="button" onClick={() => setFolded(anyOpen ? new Set(sections) : new Set())}>
+                      {anyOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
+                      {anyOpen ? "Fold all" : "Unfold all"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={folderCount >= (folderLimits.max_items ?? Infinity)}
+                    disabled={folders.length >= (folderLimits.max_items ?? Infinity)}
                     title={
-                      folderCount >= (folderLimits.max_items ?? Infinity)
+                      folders.length >= (folderLimits.max_items ?? Infinity)
                         ? `You have reached the limit of ${folderLimits.max_items} folders.`
                         : undefined
                     }
@@ -483,6 +539,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onLoaded={onTasksLoaded}
                   onChange={dataChanged}
                   reload={tasksReload}
+                  folding={[folded, setFolded]}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
                   )}

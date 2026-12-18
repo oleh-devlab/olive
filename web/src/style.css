@@ -282,15 +282,18 @@ main {
 }
 
 /* A tab's hint, with what the tab offers besides its table beside it. */
+/* Where the text has no room for a readable line beside them, such as on a
+   phone, the buttons go under it. */
 .hint-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 12px;
+  gap: 6px 12px;
   margin-bottom: 6px;
 }
 
 .hint-row .hint {
-  flex: 1;
+  flex: 1 1 24em;
   margin: 0;
 }
 
@@ -684,6 +687,7 @@ tr.group-head th {
 }
 
 .group-toggle {
+  vertical-align: middle;
   gap: 6px;
   margin-left: -4px;
   padding: 1px 4px;
@@ -705,6 +709,7 @@ button.ghost.group-toggle {
 
 /* What a group holds besides how many, beside its name. */
 .group-summary {
+  vertical-align: middle;
   display: inline-flex;
   align-items: center;
   gap: 10px;

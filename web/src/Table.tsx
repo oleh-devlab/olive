@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type DragEvent,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 
 import { ApiError, api } from "./api";
 import {
   groupOf,
+  listedGroup,
   settleGroup,
   type Column,
+  type Folded,
   type Context,
   type Draft,
   type Grouping,
@@ -58,6 +69,10 @@ interface Props<T extends Item> {
   // What a group's heading offers besides adding to it, such as renaming it.
   groupActions?: (group: Item, items: T[]) => ReactNode;
   onLoaded?: (data: Listing) => void;
+  // Where the groups folded away are kept, when the page keeps them -- the
+  // tasks' folders are remembered across visits; else the table keeps them
+  // itself, for as long as it is open.
+  folding?: [Folded, Dispatch<SetStateAction<Folded>>];
   // Told after the table has changed its items, which changes the schedule.
   onChange?: () => void;
   reload?: Reload;
@@ -95,13 +110,13 @@ export function Table<T extends Item>({
   onLoaded,
   onChange,
   reload = NEVER_RELOADED,
+  folding,
 }: Props<T>) {
   const { columns, endpoint, listKey, noun, grouping } = config;
   const [items, setItems] = useState<T[]>([]);
   const [groups, setGroups] = useState<Item[]>([]);
-  // The groups folded away, by id, null for the items in none. Kept in the
-  // page's memory only.
-  const [folded, setFolded] = useState<ReadonlySet<number | null>>(new Set());
+  const ownFolding = useState<Folded>(new Set());
+  const [folded, setFolded] = folding ?? ownFolding;
   const [limits, setLimits] = useState<Limits>({});
   const [defaults, setDefaults] = useState<Defaults>({});
   const [loaded, setLoaded] = useState(false);
@@ -161,11 +176,15 @@ export function Table<T extends Item>({
         // while that group is there.
         return settleGroup(grouping, { ...draft, [grouping.field]: current?.[grouping.field] ?? "" }, listed);
       });
-      setFolded((current) => new Set([...current].filter((id) => id === null || listed.some((group) => group.id === id))));
+      // Gone with the group: a folder's id is never given out again.
+      setFolded((current) => {
+        const kept = [...current].filter((id) => id === null || listed.some((group) => group.id === id));
+        return kept.length === current.size ? current : new Set(kept);
+      });
       onLoaded?.(data);
       return ctx;
     },
-    [listKey, grouping, initDraft, onLoaded],
+    [listKey, grouping, initDraft, onLoaded, setFolded],
   );
 
   const load = async (renew = false) => apply(await api<Listing>("GET", endpoint), renew);
@@ -402,12 +421,7 @@ export function Table<T extends Item>({
   // Rows go from group to group by dragging, with the mouse; the group
   // picker in an edited row is the way from a keyboard or a touch screen.
   const movable = Boolean(grouping) && groups.length > 0 && saving === null;
-  const known = new Set(groups.map((group) => group.id));
-  // The group an item is listed under: one this listing does not hold is none.
-  const sectionOf = (item: T): number | null => {
-    const group = grouping ? groupOf(grouping, item) : null;
-    return group !== null && known.has(group) ? group : null;
-  };
+  const sectionOf = (item: T): number | null => (grouping ? listedGroup(grouping, item, groups) : null);
   const placeOf = (item: T): Place => {
     const group = sectionOf(item);
     return { group, name: groups.find((other) => other.id === group)?.name ?? grouping?.none ?? "" };

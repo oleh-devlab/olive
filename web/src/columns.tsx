@@ -95,6 +95,23 @@ export function groupOf<T>(grouping: Grouping<T>, item: T): number | null {
   return (item[grouping.field] as number | null | undefined) ?? null;
 }
 
+// The group an item is listed under: its own while the listing holds it,
+// else none -- one deleted meanwhile is no place to show it in.
+export function listedGroup<T>(grouping: Grouping<T>, item: T, groups: Item[]): number | null {
+  const group = groupOf(grouping, item);
+  return group !== null && groups.some((other) => other.id === group) ? group : null;
+}
+
+// The sections a grouped listing is shown in, in order: each group, then
+// none, while anything is in it.
+export function sectionIds<T>(grouping: Grouping<T>, items: T[], groups: Item[]): (number | null)[] {
+  const loose = items.some((item) => listedGroup(grouping, item, groups) === null);
+  return [...groups.map((group) => group.id), ...(loose ? [null] : [])];
+}
+
+// The groups folded away, by id, null for the items in none.
+export type Folded = ReadonlySet<number | null>;
+
 // A draft's group as far as the listing knows it: one it does not hold --
 // deleted meanwhile -- is no group, which is how the row shows it, and what
 // saving it would be refused for otherwise.
