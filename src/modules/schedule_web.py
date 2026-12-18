@@ -19,6 +19,8 @@ it held. The provider lays the changes over the item as it is stored now, and
 refuses them only where a field was changed on both sides. Moving a task into
 another folder has an endpoint of its own: it was decided on where the task
 was shown, not over a row read earlier, so there is nothing to clash with.
+So has putting a folder among the others, for the same reason: the folders
+are kept in the user's order, which every page they open shows.
 
 The schedule itself is read, never written: it is the engine's last solve, the
 same one the Discord message shows, and a new solve only when the data has
@@ -267,6 +269,7 @@ class ScheduleWebApp:
             web.get("/api/time-blocks", self.list_time_blocks),
             web.post(r"/api/tasks/{item_id:\d+}/spend", self.spend_task),
             web.put(r"/api/tasks/{item_id:\d+}/folder", self.file_task),
+            web.put(r"/api/folders/{item_id:\d+}/place", self.place_folder),
             web.post(r"/api/routines/{item_id:\d+}/skip", self.skip_routine),
             web.static("/static", self.static_dir),
         ]
@@ -603,6 +606,27 @@ class ScheduleWebApp:
 
         self._changed(user_id)
         return web.json_response(task_to_dict(task))
+
+    async def place_folder(self, request: web.Request) -> web.Response:
+        """A folder put just before another (`before`), or last (null); the folders in their order now.
+
+        The order is the user's, kept with their folders, so every page they
+        open shows it. Said as where the folder goes rather than as the whole
+        order, which, read earlier, would put back or leave out a folder
+        deleted or made meanwhile.
+        """
+        user_id = self._user_id(request)
+        folder_id = int(request.match_info["item_id"])
+        body = await self._json_body(request)
+
+        with _as_http_errors():
+            body = _object(body)
+            if "before" not in body:
+                raise ScheduleValidationError("'before' is required: a folder's id, or null for last.")
+            folders = self.provider.place_folder(user_id, folder_id, _whole_number(body, "before"))
+
+        self._changed(user_id)
+        return web.json_response({"folders": [folder_to_dict(f) for f in folders]})
 
     async def skip_routine(self, request: web.Request) -> web.Response:
         """`/routine skip`: through a given date (`resume_after`, `DD.MM.YYYY`), for a number of `days`, or today."""

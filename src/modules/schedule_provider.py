@@ -1259,6 +1259,37 @@ class ScheduleProvider:
                 return folder
         return None
 
+    def place_folder(self, user_id: int, folder_id: int, before: int | None) -> list[Folder]:
+        """
+        A folder put among the others: just before `before`, or last for None.
+        The folders are kept in the order they are listed in, in the file, so
+        every page and every computer the user opens shows them so.
+
+        Said as where it goes rather than as the whole order: an order read
+        earlier would put back a folder deleted since, or leave out one made
+        since in another tab. One placed before a folder that is gone is
+        refused -- there is no telling where the user meant it -- and one
+        already there writes nothing. The folders in their order now.
+        """
+        data = self._load_data(user_id)
+        folders = data.get("folders", [])
+        index = next((i for i, f in enumerate(folders) if f.get("id") == folder_id), None)
+        if index is None:
+            raise ScheduleItemNotFoundError(f"Folder {folder_id} not found.")
+        if before is not None:
+            _check_folder(data, before)
+            if before == folder_id:
+                raise ScheduleValidationError("A folder cannot be placed before itself.")
+
+        rest = folders[:index] + folders[index + 1 :]
+        at = len(rest) if before is None else next(i for i, f in enumerate(rest) if f.get("id") == before)
+
+        placed = [*rest[:at], folders[index], *rest[at:]]
+        if placed != folders:
+            data["folders"] = placed
+            self._save_data(user_id, data)
+        return [_dict_to_folder(f) for f in placed]
+
     def remove_folder(self, user_id: int, folder_id: int) -> bool:
         """Its tasks stay, in no folder -- completed ones too, so none points at a folder that is gone."""
         data = self._load_data(user_id)

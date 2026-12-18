@@ -12,9 +12,13 @@ import {
 
 import { api } from "./api";
 import {
+  dropBefore,
   groupOf,
   listedGroup,
+  nextOf,
+  placed,
   settleGroup,
+  stepBefore,
   shownText,
   unseenGroup,
   type Column,
@@ -46,6 +50,8 @@ const NEVER_RELOADED: Reload = { version: 0, renew: false };
 // row either way: a drop is taken only while a row of the table's own is
 // being dragged (`dragged`).
 const DRAG_TYPE = "application/x-olive-item";
+// And a group's heading, dragged to put the group elsewhere among the others.
+const GROUP_DRAG_TYPE = "application/x-olive-group";
 
 export interface TableConfig<T extends Item> {
   id: string;
@@ -268,7 +274,15 @@ export function Table<T extends Item>({
   const [dragged, setDragged] = useState<T | null>(null);
   const [over, setOver] = useState<{ group: number | null } | null>(null);
   const dragging = useRef<number | null>(null);
-  const [saving, setSaving] = useState<number | "new" | null>(null);
+  // A group being dragged elsewhere among the others, and the section it is
+  // over: on its upper half it goes before that section's group, on its lower
+  // half after it. The ref is which one, the moment the drag starts.
+  const [draggedGroup, setDraggedGroup] = useState<Item | null>(null);
+  const [overGroup, setOverGroup] = useState<{ id: number | null; after: boolean } | null>(null);
+  const draggingGroup = useRef<number | null>(null);
+  // What a write is about: an item's row by its id, the new row, or a group
+  // (`group-<id>`), whose heading it marks.
+  const [saving, setSaving] = useState<number | string | null>(null);
   // The items written under the search that is on (`search`), listed whether
   // it finds them or not until the search changes.
   const [kept, setKept] = useState<{ search: string; ids: number[] }>({ search: "", ids: [] });
@@ -353,7 +367,7 @@ export function Table<T extends Item>({
   }, [endpoint, apply, fail, reload]);
 
   // Runs a write unless one is under way, marking the row it is about.
-  async function write(what: number | "new", run: () => Promise<void>) {
+  async function write(what: number | string, run: () => Promise<void>) {
     if (writing.current) return;
     writing.current = true;
     setSaving(what);
@@ -501,6 +515,60 @@ export function Table<T extends Item>({
     });
   }
 
+  // Puts a group among the others, just before `before` (last for null), and
+  // nothing else of it or of them: said as where it goes rather than as the
+  // whole order, which, read earlier, could put back a group deleted since.
+  // The order is kept on the server with the user's data, so every page they
+  // open shows it. It goes there at once, and back with the listing if the
+  // server refuses; the notice offers to put it back where it was, which
+  // offers nothing further. `focus` takes the focus along with it, for a
+  // group moved from the keyboard.
+  async function place(group: Item, before: number | null, undoable: boolean, focus = false) {
+    const endpoint = grouping?.endpoint;
+    if (!endpoint) return;
+    const from = nextOf(groups, group.id);
+    await write(`group-${group.id}`, async () => {
+      setGroups((current) => placed(current, group.id, before));
+      if (focus) {
+        // Once it is drawn in its new place, which may have taken it out of the page and back.
+        window.requestAnimationFrame(() =>
+          document.querySelector<HTMLElement>(`[data-group-handle="${config.id}-${group.id}"]`)?.focus(),
+        );
+      }
+      try {
+        await api("PUT", `${endpoint}/${group.id}/place`, { before });
+      } catch (error) {
+        await load().catch(() => undefined);
+        throw error;
+      }
+      await load();
+      const what = `${grouping.noun} “${group.name}”`;
+      if (undoable) notify(`${what} moved.`, () => void place(group, from, false));
+      else notify(`${what} is back in its place.`);
+    });
+  }
+
+  function startGroupDrag(event: DragEvent<HTMLElement>, group: Item) {
+    const head = event.currentTarget.closest("tr");
+    if (head) {
+      const box = head.getBoundingClientRect();
+      event.dataTransfer.setDragImage(head, event.clientX - box.left, event.clientY - box.top);
+    }
+    event.dataTransfer.setData(GROUP_DRAG_TYPE, String(group.id));
+    event.dataTransfer.effectAllowed = "move";
+    draggingGroup.current = group.id;
+    // As a row's drag: the page changes only once the drag has started.
+    window.setTimeout(() => {
+      if (draggingGroup.current === group.id) setDraggedGroup(group);
+    });
+  }
+
+  function endGroupDrag() {
+    draggingGroup.current = null;
+    setDraggedGroup(null);
+    setOverGroup(null);
+  }
+
   // A row is dragged by its handle, not by anywhere in it, so that its text
   // can still be selected; what follows the pointer is the whole row.
   function startDrag(event: DragEvent<HTMLElement>, item: T) {
@@ -638,6 +706,13 @@ export function Table<T extends Item>({
   // Rows go from group to group by dragging, with the mouse; the group
   // picker in an edited row is the way from a keyboard or a touch screen.
   const movable = byGroup && saving === null;
+  // Groups are put in order by dragging their headings, or from the keyboard
+  // with the arrows on a heading's handle -- not while searching, which lists
+  // only some of them, so a place among those shown is not one among all.
+  const canOrder = byGroup && Boolean(grouping?.endpoint) && searchWords(query).length === 0;
+  // Dragged only while nothing is being written; a heading's handle keeps
+  // the focus meanwhile, so a second arrow pressed too soon is only ignored.
+  const orderable = canOrder && saving === null;
   const sectionOf = (item: T): number | null => (grouping ? listedGroup(grouping, item, groups) : null);
   const placeOf = (item: T): Place => {
     const group = sectionOf(item);
@@ -677,9 +752,38 @@ export function Table<T extends Item>({
   // what was found is shown wherever it is, and what was folded stays so.
   function groupHead(id: number | null, name: string, list: T[], group: Item | null) {
     const open = !isFolded(id);
+    const groupNoun = grouping?.noun.toLowerCase() ?? "group";
     return (
-      <tr className="group-head">
+      <tr className={classes("group-head", group !== null && saving === `group-${group.id}` && "saving")}>
         <th scope="rowgroup" colSpan={columns.length + 1}>
+          {group && grouping?.endpoint && (
+            // There while it cannot be moved too, so the heading does not shift with every save.
+            <span
+              className="handle group-handle"
+              data-group-handle={`${config.id}-${group.id}`}
+              draggable={orderable}
+              tabIndex={canOrder ? 0 : undefined}
+              role={canOrder ? "button" : undefined}
+              aria-keyshortcuts={canOrder ? "ArrowUp ArrowDown" : undefined}
+              aria-label={canOrder ? `Move “${group.name}”: drag, or press the up or down arrow` : undefined}
+              title={canOrder ? `Drag to put “${group.name}” elsewhere among the ${groupNoun}s, or press ↑ ↓` : undefined}
+              onDragStart={orderable ? (event) => startGroupDrag(event, group) : undefined}
+              onDragEnd={orderable ? endGroupDrag : undefined}
+              onKeyDown={
+                canOrder
+                  ? (event) => {
+                      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                      event.preventDefault();
+                      if (saving !== null) return;
+                      const before = stepBefore(groups, group.id, event.key === "ArrowUp" ? -1 : 1);
+                      if (before !== undefined) void place(group, before, true, true);
+                    }
+                  : undefined
+              }
+            >
+              <Grip />
+            </span>
+          )}
           <button
             type="button"
             className="ghost group-toggle"
@@ -745,6 +849,18 @@ export function Table<T extends Item>({
 
     return sections.map((section) => {
       const accepts = dragged !== null && sectionOf(dragged) !== section.id;
+      // A group dragged among the others: where it would go, over this section.
+      const groupBefore = (after: boolean) =>
+        draggedGroup ? dropBefore(groups, draggedGroup.id, section.id, after) : undefined;
+      const aim = (event: DragEvent<HTMLElement>) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        const box = event.currentTarget.getBoundingClientRect();
+        const after = section.id !== null && event.clientY > box.top + box.height / 2;
+        if (overGroup?.id !== section.id || overGroup.after !== after) setOverGroup({ id: section.id, after });
+      };
+      const aimed = draggedGroup && overGroup?.id === section.id ? overGroup : null;
+      const lands = aimed !== null && groupBefore(aimed.after) !== undefined;
       // Cancelling dragenter is what makes a place a drop target, and
       // cancelling every dragover after it is what keeps it one.
       const target = (event: DragEvent) => {
@@ -755,17 +871,24 @@ export function Table<T extends Item>({
       return (
         <tbody
           key={section.id ?? "none"}
-          className={classes(accepts && over?.group === section.id && "drop-target")}
+          className={classes(
+            accepts && over?.group === section.id && "drop-target",
+            draggedGroup?.id === section.id && "dragging",
+            lands && (aimed.after ? "drop-after" : "drop-before"),
+          )}
           // Entering the section the row is from is leaving any other.
-          onDragEnter={accepts ? target : dragged ? () => setOver(null) : undefined}
-          onDragOver={accepts ? target : undefined}
+          onDragEnter={accepts ? target : draggedGroup ? aim : dragged ? () => setOver(null) : undefined}
+          onDragOver={accepts ? target : draggedGroup ? aim : undefined}
           onDragLeave={
-            accepts
+            accepts || draggedGroup
               ? (event) => {
                   // Safari says nothing of where the pointer went; the place
                   // it enters next says instead.
                   const into = event.relatedTarget;
-                  if (into instanceof Node && !event.currentTarget.contains(into)) setOver(null);
+                  if (into instanceof Node && !event.currentTarget.contains(into)) {
+                    setOver(null);
+                    setOverGroup(null);
+                  }
                 }
               : undefined
           }
@@ -777,7 +900,21 @@ export function Table<T extends Item>({
                   endDrag();
                   void move(item.id, { group: section.id, name: section.name }, placeOf(item));
                 }
-              : undefined
+              : draggedGroup
+                ? (event) => {
+                    event.preventDefault();
+                    const group = draggedGroup;
+                    const box = event.currentTarget.getBoundingClientRect();
+                    const before = dropBefore(
+                      groups,
+                      group.id,
+                      section.id,
+                      section.id !== null && event.clientY > box.top + box.height / 2,
+                    );
+                    endGroupDrag();
+                    if (before !== undefined) void place(group, before, true);
+                  }
+                : undefined
           }
         >
           {groupHead(section.id, section.name, section.list, section.group)}

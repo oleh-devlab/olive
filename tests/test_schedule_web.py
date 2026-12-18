@@ -1104,6 +1104,40 @@ class TestFolders(SignedInTestCase):
         self.assertEqual((await self.client.put(f"/api/folders/{work['id']}", json={"name": "X"})).status, 404)
         self.assertEqual((await self.client.delete(f"/api/folders/{work['id']}")).status, 404)
 
+    async def test_a_folder_is_placed_among_the_others_and_listed_so(self):
+        work, home, garden = (
+            await self.add_folder("Work"),
+            await self.add_folder("Home"),
+            await self.add_folder("Garden"),
+        )
+        self.redrawn.clear()
+
+        response = await self.client.put(f"/api/folders/{garden['id']}/place", json={"before": work["id"]})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(await response.json(), {"folders": [garden, work, home]})
+        self.assertEqual(await self.folders(), [garden, work, home])
+        self.assertEqual(self.redrawn, [USER])
+
+        response = await self.client.put(f"/api/folders/{garden['id']}/place", json={"before": None})
+        self.assertEqual(await self.folders(), [work, home, garden])
+
+    async def test_a_folder_placed_wrongly_is_refused_and_stays_where_it_was(self):
+        work, home = await self.add_folder("Work"), await self.add_folder("Home")
+        for body, status in (
+            ({}, 400),
+            ([], 400),
+            ({"before": "1"}, 400),
+            ({"before": True}, 400),
+            ({"before": 99}, 400),
+            ({"before": work["id"]}, 400),
+        ):
+            with self.subTest(body=body):
+                response = await self.client.put(f"/api/folders/{work['id']}/place", json=body)
+                self.assertEqual(response.status, status, await response.text())
+        response = await self.client.put("/api/folders/99/place", json={"before": None})
+        self.assertEqual(response.status, 404)
+        self.assertEqual(await self.folders(), [work, home])
+
     async def test_the_folder_limit_holds(self):
         with mock.patch.object(settings, "schedule_max_folders_per_user", 1, create=True):
             await self.add_folder("Work")

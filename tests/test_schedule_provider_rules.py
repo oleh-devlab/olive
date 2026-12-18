@@ -402,6 +402,50 @@ class TestFolders(ProviderTestCase):
         with self.assertRaises(ScheduleLimitError):
             self.folder("Home")
 
+    def order(self) -> list[str]:
+        return [f.name for f in self.provider.list_folders(USER)]
+
+    def test_folders_are_kept_in_the_order_they_are_placed_in(self):
+        work, home, garden = self.folder("Work"), self.folder("Home"), self.folder("Garden")
+        self.assertEqual(self.order(), ["Work", "Home", "Garden"])
+
+        placed = self.provider.place_folder(USER, garden, work)
+        self.assertEqual([f.name for f in placed], ["Garden", "Work", "Home"])
+        self.assertEqual(self.order(), ["Garden", "Work", "Home"])
+
+        self.provider.place_folder(USER, garden, None)
+        self.assertEqual(self.order(), ["Work", "Home", "Garden"])
+        self.provider.place_folder(USER, work, garden)
+        self.assertEqual(self.order(), ["Home", "Work", "Garden"])
+        # A new folder goes last, wherever the others were put.
+        self.folder("Study")
+        self.assertEqual(self.order(), ["Home", "Work", "Garden", "Study"])
+        self.assertEqual(home, self.provider.list_folders(USER)[0].id)
+
+    def test_a_folder_already_in_its_place_writes_nothing(self):
+        work, home = self.folder("Work"), self.folder("Home")
+        with mock.patch.object(self.provider, "_save_data") as save:
+            self.provider.place_folder(USER, work, home)
+            self.provider.place_folder(USER, home, None)
+        save.assert_not_called()
+
+    def test_placing_a_folder_changes_nothing_a_solve_reads(self):
+        work, home = self.folder("Work"), self.folder("Home")
+        revision = schedule_provider.data_revision(USER)
+        self.provider.place_folder(USER, home, work)
+        self.assertEqual(schedule_provider.data_revision(USER), revision)
+
+    def test_a_folder_is_placed_only_among_folders_that_are_there(self):
+        work = self.folder("Work")
+        self.folder("Home")
+        with self.assertRaises(ScheduleItemNotFoundError):
+            self.provider.place_folder(USER, 99, None)
+        # Gone meanwhile, say: there is no telling where the user meant it.
+        for before in (99, work, True, "1"):
+            with self.subTest(before=before), self.assertRaises(ScheduleValidationError):
+                self.provider.place_folder(USER, work, before)
+        self.assertEqual(self.order(), ["Work", "Home"])
+
     def test_a_task_stored_before_there_were_folders_is_in_none(self):
         task_id = self.provider.add_task(USER, task())
         path = schedule_provider.get_schedule_file(USER)

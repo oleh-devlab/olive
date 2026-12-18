@@ -27,6 +27,7 @@ const FOLDERS: Grouping<Task> = {
   noun: "Folder",
   none: "No folder",
   summary: folderSummary,
+  endpoint: "/api/folders",
 };
 
 // What a folder holds, at a glance: the time its tasks still need, and the

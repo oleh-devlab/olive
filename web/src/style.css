@@ -808,6 +808,38 @@ tbody.drop-target tr.group-head th {
   box-shadow: inset 3px 0 var(--accent);
 }
 
+/* A group's heading has a handle of its own, the grip alone, to put the
+   group elsewhere among the others; it shows as a row's does, and while it
+   has the focus, since it is moved from the keyboard too. */
+.group-handle {
+  vertical-align: middle;
+  margin-right: 2px;
+  border-radius: 3px;
+}
+
+.group-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.group-handle:focus-visible .icon.grip {
+  opacity: 0.8;
+}
+
+tbody.dragging > tr {
+  opacity: 0.45;
+}
+
+/* Where a group dragged among the others goes: a line along the top of the
+   section it would go above, or along the bottom of the one it would follow. */
+tbody.drop-before > tr:first-child > * {
+  box-shadow: inset 0 3px var(--accent);
+}
+
+tbody.drop-after > tr:last-child > * {
+  box-shadow: inset 0 -3px var(--accent);
+}
+
 tfoot tr.new {
   background: var(--surface-2);
 }
