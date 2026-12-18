@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 
 import { api } from "./api";
 import {
@@ -24,6 +24,11 @@ export interface Reload {
 }
 
 const NEVER_RELOADED: Reload = { version: 0, renew: false };
+
+// What a dragged row carries: a type of its own, so that dropped into a text
+// field anywhere it inserts nothing, and nothing dragged in from elsewhere
+// is taken for a row.
+const DRAG_TYPE = "application/x-olive-item";
 
 export interface TableConfig<T extends Item> {
   id: string;
@@ -104,6 +109,11 @@ export function Table<T extends Item>({
   // focused for the next.
   const [added, setAdded] = useState(0);
   const newRow = useRef<HTMLTableRowElement>(null);
+  // The row being dragged into another group, and the group it is over
+  // (null for none); the ref is which one, the moment a drag starts.
+  const [dragged, setDragged] = useState<T | null>(null);
+  const [over, setOver] = useState<{ group: number | null } | null>(null);
+  const dragging = useRef<number | null>(null);
   const [saving, setSaving] = useState<number | "new" | null>(null);
 
   const context: Context = { items, limits, defaults, groups };
@@ -225,6 +235,41 @@ export function Table<T extends Item>({
     newRow.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
   }
 
+  // Puts an item into another group -- the way saving its row would, with
+  // nothing else of it changed: the item as listed saves back as it is.
+  async function move(item: T, group: number | null, name: string) {
+    if (!grouping || saving !== null) return;
+    setSaving(item.id);
+    try {
+      await api("PUT", `${endpoint}/${item.id}`, { ...item, [grouping.field]: group });
+      await load();
+      onChange?.();
+      notify(`${noun} #${item.id} moved to “${name}”.`);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  function startDrag(event: DragEvent<HTMLTableRowElement>, item: T) {
+    event.dataTransfer.setData(DRAG_TYPE, String(item.id));
+    event.dataTransfer.effectAllowed = "move";
+    dragging.current = item.id;
+    // What a drag changes on the page -- the row fading, a place to drop
+    // it out of any group -- waits until the drag has started: changing the
+    // page while it starts can cancel it.
+    window.setTimeout(() => {
+      if (dragging.current === item.id) setDragged(item);
+    });
+  }
+
+  function endDrag() {
+    dragging.current = null;
+    setDragged(null);
+    setOver(null);
+  }
+
   function toggle(id: number | null) {
     setFolded((current) => {
       const next = new Set(current);
@@ -245,6 +290,10 @@ export function Table<T extends Item>({
     return (
       <tr
         key={item.id}
+        className={classes(dragged?.id === item.id && "dragging", saving === item.id && "saving")}
+        draggable={movable || undefined}
+        onDragStart={movable ? (event) => startDrag(event, item) : undefined}
+        onDragEnd={movable ? endDrag : undefined}
         onDoubleClick={(event) => {
           if (!(event.target as HTMLElement).closest("button")) startEdit(item);
         }}
@@ -327,6 +376,15 @@ export function Table<T extends Item>({
   }
 
   const atLimit = items.length >= (limits.max_items ?? Infinity);
+  // Rows go from group to group by dragging, with the mouse; the group
+  // picker in an edited row is the way from a keyboard or a touch screen.
+  const movable = Boolean(grouping) && groups.length > 0 && saving === null;
+  const known = new Set(groups.map((group) => group.id));
+  // The group an item is listed under: one this listing does not hold is none.
+  const sectionOf = (item: T): number | null => {
+    const group = grouping ? groupOf(grouping, item) : null;
+    return group !== null && known.has(group) ? group : null;
+  };
 
   const rows = (list: T[]) =>
     list.map((item) => (editing?.id === item.id ? editorRow(editing.draft, item.id) : viewRow(item)));
@@ -364,33 +422,68 @@ export function Table<T extends Item>({
       id: group.id,
       name: group.name,
       group,
-      list: items.filter((item) => groupOf(grouping, item) === group.id),
+      list: items.filter((item) => sectionOf(item) === group.id),
     }));
-    // In none, or in one this listing does not hold: either way, under none.
-    const known = new Set(groups.map((group) => group.id));
-    const loose = items.filter((item) => {
-      const group = groupOf(grouping, item);
-      return group === null || !known.has(group);
-    });
-    if (loose.length) sections.push({ id: null, name: grouping.none, group: null, list: loose });
+    const loose = items.filter((item) => sectionOf(item) === null);
+    // While a grouped row is dragged, none is there to drop it into even
+    // with nothing in it yet.
+    if (loose.length || (dragged && sectionOf(dragged) !== null)) {
+      sections.push({ id: null, name: grouping.none, group: null, list: loose });
+    }
 
-    return sections.map((section) => (
-      <tbody key={section.id ?? "none"}>
-        {groupHead(section.id, section.name, section.list, section.group)}
-        {folded.has(section.id) ? (
-          rows(stillShown(section.list))
-        ) : section.list.length ? (
-          rows(section.list)
-        ) : (
-          <tr className="group-empty">
-            <td />
-            <td className="muted" colSpan={columns.length + 1}>
-              {atLimit ? "Nothing here yet." : "Nothing here yet: + adds one."}
-            </td>
-          </tr>
-        )}
-      </tbody>
-    ));
+    return sections.map((section) => {
+      const accepts = dragged !== null && sectionOf(dragged) !== section.id;
+      // Cancelling dragenter is what makes a place a drop target, and
+      // cancelling every dragover after it is what keeps it one.
+      const target = (event: DragEvent) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        if (over?.group !== section.id) setOver({ group: section.id });
+      };
+      return (
+        <tbody
+          key={section.id ?? "none"}
+          className={classes(accepts && over?.group === section.id && "drop-target")}
+          onDragEnter={accepts ? target : undefined}
+          onDragOver={accepts ? target : undefined}
+          onDragLeave={
+            accepts
+              ? (event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null);
+                }
+              : undefined
+          }
+          onDrop={
+            accepts
+              ? (event) => {
+                  event.preventDefault();
+                  const item = dragged;
+                  endDrag();
+                  void move(item, section.id, section.name);
+                }
+              : undefined
+          }
+        >
+          {groupHead(section.id, section.name, section.list, section.group)}
+          {folded.has(section.id) ? (
+            rows(stillShown(section.list))
+          ) : section.list.length ? (
+            rows(section.list)
+          ) : (
+            <tr className="group-empty">
+              <td />
+              <td className="muted" colSpan={columns.length + 1}>
+                {section.group === null
+                  ? `Drop a ${noun.toLowerCase()} here to take it out of its ${grouping.noun.toLowerCase()}.`
+                  : atLimit
+                    ? "Nothing here yet."
+                    : "Nothing here yet: + adds one."}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      );
+    });
   }
   // The columns no item has anything in, which narrow to leave the name more room.
   const narrow = columns.map((column) => Boolean(column.emptyLabel && column.isEmpty && items.every(column.isEmpty)));

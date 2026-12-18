@@ -444,7 +444,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   <p className="muted hint">
                     The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
-                    choose.
+                    choose.{folderCount > 0 && " Drag a task onto a folder to move it there."}
                   </p>
                   <button
                     type="button"

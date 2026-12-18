@@ -706,6 +706,25 @@ button.ghost.group-toggle {
   font-size: 12.5px;
 }
 
+/* A row that can be dragged into another group, such as a task into a
+   folder, and the group it would go into. */
+tbody tr[draggable="true"] {
+  cursor: grab;
+}
+
+tr.dragging {
+  opacity: 0.45;
+}
+
+tbody.drop-target > tr > td,
+tbody.drop-target > tr > th {
+  background: var(--accent-soft);
+}
+
+tbody.drop-target tr.group-head th {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
 tfoot tr.new {
   background: var(--surface-2);
 }
