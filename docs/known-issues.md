@@ -1,6 +1,6 @@
 # Known issues
 
-Bugs that were found and are not fixed yet. Each entry says where the bug is, what a user sees, why it happens and what the fix should be. Remove an entry in the same commit that fixes it. Ukrainian version: [known-issues.md](../UK/known-issues.md).
+Bugs that were found and are not fixed yet. Each entry says where the bug is, what a user sees, why it happens and what the fix should be. Remove an entry in the same commit that fixes it.
 
 ## The schedule agent's automatic revert erases changes made while it ran
 

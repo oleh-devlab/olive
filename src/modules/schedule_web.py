@@ -15,7 +15,7 @@ deadline or a block's bounds as ISO timestamps, a routine's times as `HH:MM`.
 A row is the whole item, so it is no way to change part of one: moving a task
 into another folder has an endpoint of its own, which changes the folder alone.
 Two ways a row does not yet save back as it was read are in
-`docs/EN/known-issues.md`: a task whose shortest session was never worked out
+`docs/known-issues.md`: a task whose shortest session was never worked out
 gets one, and a row from a listing read before a change made elsewhere puts
 back what it held.
 

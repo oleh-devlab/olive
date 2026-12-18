@@ -108,7 +108,7 @@ schedule_max_channels_per_guild = 5
 # that port), and `<base_url>/oauth/callback` has to be registered as a redirect
 # of the bot's application in the Discord developer portal. It also needs
 # `discord_oauth` in tokens.json. Leave `base_url` empty and the server never starts.
-# See docs/UK/schedule-web.md.
+# See docs/schedule-web.md.
 schedule_web_base_url = ""
 schedule_web_host = "127.0.0.1"
 schedule_web_port = 8080
