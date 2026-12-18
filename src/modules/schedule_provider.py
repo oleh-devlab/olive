@@ -12,6 +12,7 @@ from modules.schedule_models import (
     REPEAT_DAILY,
     REPEAT_ONCE,
     REPEAT_WEEKLY,
+    SOLVER_TASK_FIELDS,
     CompletedTask,
     Folder,
     Routine,
@@ -48,6 +49,18 @@ def _data_changed(user_id: int):
         listener(int(user_id))
 
 
+def _solver_inputs(data: dict) -> list:
+    """What a solve reads of the schedule file: the open tasks as the solver's own
+    dataclass has them, the routines and the time blocks -- and nothing else, not
+    the completed tasks, a task's description or the folders.
+
+    A stored task's keys are its fields' names (`task_to_dict`), which is what
+    lets the solver's dataclass say which of them count.
+    """
+    tasks = [{key: task.get(key) for key in SOLVER_TASK_FIELDS} for task in data.get("tasks", [])]
+    return [tasks, data.get("routines", []), data.get("time_blocks", [])]
+
+
 def get_data_dir() -> Path:
     base = Path(__file__).resolve().parent.parent.parent / "data"
     base.mkdir(parents=True, exist_ok=True)
@@ -73,6 +86,9 @@ def max_timeblocks_per_user() -> int:
 
 def max_folders_per_user() -> int:
     return getattr(settings, "schedule_max_folders_per_user", 30)
+
+
+MAX_FOLDER_NAME_LENGTH = 100
 
 
 def get_schedule_channels_file() -> Path:
@@ -308,17 +324,19 @@ class ScheduleProvider:
         except Exception:
             return {"tasks": [], "time_blocks": [], "routines": [], "completed_tasks": []}
 
-    def _save_data(self, user_id: int, data: dict, affects_solve: bool = True):
-        """Writes the user's schedule file.
+    def _save_data(self, user_id: int, data: dict):
+        """Writes the user's schedule file, and moves the data revision on when the write changed what a solve reads.
 
-        A write the solve cannot tell apart -- folders, which only group tasks
-        for the person reading them -- passes `affects_solve=False`, so it keeps
-        the last solve rather than stopping one under way and solving again.
+        Told apart by comparing with what was on disk, not by whoever writes:
+        a folder, a description or a completed task changes nothing the solver
+        places, so the last solve stays good -- and a solve under way is not
+        stopped for it.
         """
+        before = _solver_inputs(self._load_data(user_id))
         filepath = get_schedule_file(user_id)
         with open(filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
-        if affects_solve:
+        if _solver_inputs(data) != before:
             _data_changed(user_id)
 
     channels = channels_registry
@@ -526,9 +544,13 @@ class ScheduleProvider:
         self._save_data(user_id, data)
         return True
 
-    def _check_folder_name(self, data: dict, folder: Folder):
+    @staticmethod
+    def _check_folder_name(data: dict, folder: Folder):
+        """Every rule a folder's name keeps, here so that every way of naming one keeps them."""
         if not folder.name.strip():
             raise ScheduleValidationError("Folder name cannot be empty.")
+        if len(folder.name) > MAX_FOLDER_NAME_LENGTH:
+            raise ScheduleValidationError(f"Folder name is limited to {MAX_FOLDER_NAME_LENGTH} characters.")
         # Two folders by one name could not be told apart where a task picks one.
         for other in data.get("folders", []):
             if other.get("id") != folder.id and other.get("name", "").casefold() == folder.name.casefold():
@@ -545,7 +567,7 @@ class ScheduleProvider:
         folder.id = max((f.get("id", 0) for f in folders), default=0) + 1
         self._check_folder_name(data, folder)
         folders.append(folder_to_dict(folder))
-        self._save_data(user_id, data, affects_solve=False)
+        self._save_data(user_id, data)
         return folder.id
 
     def list_folders(self, user_id: int) -> list[Folder]:
@@ -573,7 +595,7 @@ class ScheduleProvider:
                 data["folders"][i] = folder_to_dict(folder)
                 break
 
-        self._save_data(user_id, data, affects_solve=False)
+        self._save_data(user_id, data)
         return True
 
     def remove_folder(self, user_id: int, folder_id: int) -> bool:
@@ -588,7 +610,7 @@ class ScheduleProvider:
             if t.get("folder_id") == folder_id:
                 t["folder_id"] = None
 
-        self._save_data(user_id, data, affects_solve=False)
+        self._save_data(user_id, data)
         return True
 
     def add_time_block(self, user_id: int, block: TimeBlock) -> int:

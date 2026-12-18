@@ -76,28 +76,48 @@ export function nameColumn<T extends Item>(placeholder: string, required = true)
   };
 }
 
-// A column with the folder an item is kept in picked beside it while the row
-// is edited -- the name's, which has the room. Shown, the folder is the
-// heading the row sits under, so the cell says nothing more of it.
-export function withFolder<T extends Item & { folder_id: number | null }>(column: Column<T>): Column<T> {
+// Items listed under a heading per group they are in, such as tasks by folder.
+// `field` is where an item says which one -- an id, or null for none -- and
+// the key its draft and the row sent to the API keep that under; the listing
+// hands the groups out under `listKey`. One description, which the table's
+// headings and the group picker both read.
+export interface Grouping<T> {
+  field: keyof T & string;
+  listKey: string;
+  noun: string;
+  none: string;
+}
+
+export function groupOf<T>(grouping: Grouping<T>, item: T): number | null {
+  return (item[grouping.field] as number | null | undefined) ?? null;
+}
+
+// A column with the group an item is in picked beside it while the row is
+// edited -- the name's, which has the room. Shown, the group is the heading
+// the row sits under, so the cell says nothing more of it.
+export function withGroupPicker<T extends Item>(column: Column<T>, grouping: Grouping<T>): Column<T> {
+  const { field } = grouping;
   return {
     ...column,
-    init: (item, context) => ({ ...column.init(item, context), folder_id: item?.folder_id?.toString() ?? "" }),
+    init: (item, context) => {
+      const group = item ? groupOf(grouping, item) : null;
+      return { ...column.init(item, context), [field]: group === null ? "" : String(group) };
+    },
     edit: (draft, set, context, autoFocus) =>
       context.groups.length ? (
-        <span className="with-folder">
+        <span className="with-group">
           {column.edit(draft, set, context, autoFocus)}
           <select
-            className="in-folder"
-            title="Folder"
-            aria-label="Folder"
-            value={text(draft, "folder_id")}
-            onChange={(e) => set({ folder_id: e.target.value })}
+            className="in-group"
+            title={grouping.noun}
+            aria-label={grouping.noun}
+            value={text(draft, field)}
+            onChange={(e) => set({ [field]: e.target.value })}
           >
-            <option value="">No folder</option>
-            {context.groups.map((folder) => (
-              <option key={folder.id} value={folder.id}>
-                {folder.name}
+            <option value="">{grouping.none}</option>
+            {context.groups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.name}
               </option>
             ))}
           </select>
@@ -107,8 +127,8 @@ export function withFolder<T extends Item & { folder_id: number | null }>(column
       ),
     read: (draft, row) => {
       column.read(draft, row);
-      const folder = text(draft, "folder_id");
-      row.folder_id = folder ? Number(folder) : null;
+      const group = text(draft, field);
+      row[field] = group ? Number(group) : null;
     },
   };
 }

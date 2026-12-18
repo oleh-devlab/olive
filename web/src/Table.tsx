@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { api } from "./api";
-import type { Column, Context, Draft, Row, Shown } from "./columns";
+import { groupOf, type Column, type Context, type Draft, type Grouping, type Row, type Shown } from "./columns";
 import { Check, ChevronRight, Close, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
-// Items shown under headings by a group of their own, such as tasks by folder:
-// where the listing keeps the groups, which one an item is in, and the key of
-// the draft a row picks it with. Items in none go last, under `none`.
-export interface Grouping<T> {
-  listKey: string;
-  of: (item: T) => number | null;
-  draftKey: string;
-  none: string;
+// Asks the table to read its items again, after something outside it changed
+// them: a new `version` each time, and whether the new row starts afresh too,
+// as it should when an item came or went -- the limit may have come up in its
+// place -- and should not when, say, a folder was only renamed.
+export interface Reload {
+  version: number;
+  renew: boolean;
 }
+
+const NEVER_RELOADED: Reload = { version: 0, renew: false };
 
 export interface TableConfig<T extends Item> {
   id: string;
@@ -38,10 +39,7 @@ interface Props<T extends Item> {
   onLoaded?: (data: Listing) => void;
   // Told after the table has changed its items, which changes the schedule.
   onChange?: () => void;
-  // Bumped by the page when something outside the table changed its items.
-  version?: number;
-  // Whether that also starts the new row afresh, as adding or deleting does.
-  renewOnVersion?: boolean;
+  reload?: Reload;
 }
 
 // An icon button in a row's actions: what it does is its title and label.
@@ -75,15 +73,14 @@ export function Table<T extends Item>({
   groupActions,
   onLoaded,
   onChange,
-  version = 0,
-  renewOnVersion = false,
+  reload = NEVER_RELOADED,
 }: Props<T>) {
   const { columns, endpoint, listKey, noun, grouping } = config;
   const [items, setItems] = useState<T[]>([]);
   const [groups, setGroups] = useState<Item[]>([]);
-  // The groups folded away, by id, 0 standing for the items in none. Kept in
-  // the page's memory only.
-  const [folded, setFolded] = useState<ReadonlySet<number>>(new Set());
+  // The groups folded away, by id, null for the items in none. Kept in the
+  // page's memory only.
+  const [folded, setFolded] = useState<ReadonlySet<number | null>>(new Set());
   const [limits, setLimits] = useState<Limits>({});
   const [defaults, setDefaults] = useState<Defaults>({});
   const [loaded, setLoaded] = useState(false);
@@ -125,16 +122,16 @@ export function Table<T extends Item>({
         return item ? { id: item.id, draft: initDraft(item, ctx) } : null;
       });
       setNewDraft((current) => {
-        if (current && !renew) return current;
-        const fresh = initDraft(null, ctx);
-        // Started afresh, the new row stays in the group it was adding to, so
-        // several items go into one folder without picking it each time.
-        const kept = grouping && current ? current[grouping.draftKey] : undefined;
-        if (grouping && typeof kept === "string" && listed.some((group) => String(group.id) === kept)) {
-          fresh[grouping.draftKey] = kept;
-        }
-        return fresh;
+        const draft = current && !renew ? current : initDraft(null, ctx);
+        if (!grouping) return draft;
+        // The new row stays in the group it was adding to, started afresh or
+        // not, so several items go into one without picking it each time --
+        // while that group is there: one deleted meanwhile would be refused.
+        const kept = current?.[grouping.field];
+        const there = typeof kept === "string" && listed.some((group) => String(group.id) === kept);
+        return { ...draft, [grouping.field]: there ? kept : "" };
       });
+      setFolded((current) => new Set([...current].filter((id) => id === null || listed.some((group) => group.id === id))));
       onLoaded?.(data);
       return ctx;
     },
@@ -146,12 +143,12 @@ export function Table<T extends Item>({
   useEffect(() => {
     let cancelled = false;
     api<Listing>("GET", endpoint).then((data) => {
-      if (!cancelled) apply(data, renewOnVersion);
+      if (!cancelled) apply(data, reload.renew);
     }, fail);
     return () => {
       cancelled = true;
     };
-  }, [endpoint, apply, fail, version, renewOnVersion]);
+  }, [endpoint, apply, fail, reload]);
 
   function readDraft(draft: Draft): Row {
     const row: Row = {};
@@ -206,11 +203,11 @@ export function Table<T extends Item>({
 
   function addTo(group: Item) {
     if (!grouping) return;
-    setNewDraft((current) => ({ ...(current ?? initDraft(null, context)), [grouping.draftKey]: String(group.id) }));
+    setNewDraft((current) => ({ ...(current ?? initDraft(null, context)), [grouping.field]: String(group.id) }));
     setSummoned((count) => count + 1);
   }
 
-  function toggle(id: number) {
+  function toggle(id: number | null) {
     setFolded((current) => {
       const next = new Set(current);
       if (!next.delete(id)) next.add(id);
@@ -312,7 +309,7 @@ export function Table<T extends Item>({
     list.map((item) => (editing?.id === item.id ? editorRow(editing.draft, item.id) : viewRow(item)));
 
   // A group's heading: it folds the group away, and says how many it holds.
-  function groupHead(id: number, name: string, list: T[], group: Item | null) {
+  function groupHead(id: number | null, name: string, list: T[], group: Item | null) {
     const open = !folded.has(id);
     return (
       <tr className="group-head">
@@ -336,18 +333,22 @@ export function Table<T extends Item>({
   function bodies() {
     if (!grouping || groups.length === 0) return <tbody>{rows(items)}</tbody>;
 
-    const known = new Set(groups.map((group) => group.id));
-    const sections = groups.map((group) => ({
+    const sections: { id: number | null; name: string; group: Item | null; list: T[] }[] = groups.map((group) => ({
       id: group.id,
       name: group.name,
-      group: group as Item | null,
-      list: items.filter((item) => grouping.of(item) === group.id),
+      group,
+      list: items.filter((item) => groupOf(grouping, item) === group.id),
     }));
-    const loose = items.filter((item) => !known.has(grouping.of(item) ?? 0));
-    if (loose.length) sections.push({ id: 0, name: grouping.none, group: null, list: loose });
+    // In none, or in one this listing does not hold: either way, under none.
+    const known = new Set(groups.map((group) => group.id));
+    const loose = items.filter((item) => {
+      const group = groupOf(grouping, item);
+      return group === null || !known.has(group);
+    });
+    if (loose.length) sections.push({ id: null, name: grouping.none, group: null, list: loose });
 
     return sections.map((section) => (
-      <tbody key={section.id} className="group">
+      <tbody key={section.id ?? "none"} className="group">
         {groupHead(section.id, section.name, section.list, section.group)}
         {!folded.has(section.id) &&
           (section.list.length ? (

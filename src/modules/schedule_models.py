@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 from dataclasses import dataclass, field
 
@@ -23,6 +24,12 @@ class Task(BaseTask):
     id: int | None = None
     description: str = ""
     folder_id: int | None = None
+
+
+# What the solver reads of a task: the fields of its own dataclass. What olive
+# adds on top -- a description, a folder -- is for the person only, so a write
+# that changes nothing but those leaves the last solve as good as a new one.
+SOLVER_TASK_FIELDS = tuple(f.name for f in dataclasses.fields(BaseTask) if f.init)
 
 
 @dataclass

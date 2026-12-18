@@ -8,8 +8,9 @@ import {
   repeatColumn,
   text,
   textColumn,
-  withFolder,
+  withGroupPicker,
   type Column,
+  type Grouping,
 } from "./columns";
 import { skippedUntil } from "./dates";
 import type { TableConfig } from "./Table";
@@ -19,6 +20,8 @@ const PRIORITY_TITLE = "Priority: 0 — anywhere; 1–10 — the higher, the ear
 // Under the tables whose priority column is headed only "P.".
 const PRIORITY_NOTE = "P. — priority: 0 places it anywhere; 1–10, the higher, the earlier.";
 
+const FOLDERS: Grouping<Task> = { field: "folder_id", listKey: "folders", noun: "Folder", none: "No folder" };
+
 export const TASKS: TableConfig<Task> = {
   id: "tasks",
   endpoint: "/api/tasks",
@@ -27,9 +30,9 @@ export const TASKS: TableConfig<Task> = {
   plural: "tasks",
   empty: "No tasks yet. Add the first one in the row above.",
   note: PRIORITY_NOTE,
-  grouping: { listKey: "folders", of: (task) => task.folder_id, draftKey: "folder_id", none: "No folder" },
+  grouping: FOLDERS,
   columns: [
-    withFolder(nameColumn("New task")),
+    withGroupPicker(nameColumn("New task"), FOLDERS),
     numberColumn("duration", "Duration", { min: 1, title: "Minutes still left" }),
     priorityColumn(PRIORITY_TITLE),
     deadlineColumn(),

@@ -48,7 +48,16 @@ export function SpendDialog({ task, onDone }: { task: Task | null; onDone: (minu
 // A folder to name: a new one, with no id yet, or one being renamed.
 export type Naming = { folder: Folder | null; name: string };
 
-export function FolderDialog({ naming, onDone }: { naming: Naming | null; onDone: (name: string | null) => void }) {
+export function FolderDialog({
+  naming,
+  maxLength,
+  onDone,
+}: {
+  naming: Naming | null;
+  // What the server takes, as the task listing says.
+  maxLength?: number;
+  onDone: (name: string | null) => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const name = useRef<HTMLInputElement>(null);
 
@@ -71,7 +80,7 @@ export function FolderDialog({ naming, onDone }: { naming: Naming | null; onDone
     >
       <form method="dialog">
         <p>{naming?.folder ? `Rename the folder “${naming.folder.name}” to:` : "Name the new folder:"}</p>
-        <input id="folder-name" ref={name} type="text" maxLength={100} required />
+        <input id="folder-name" ref={name} type="text" maxLength={maxLength} required />
         <div className="dialog-actions">
           <button type="submit" value="cancel" formNoValidate>
             Cancel

@@ -4,10 +4,10 @@ import { ApiError, api } from "./api";
 import { FolderDialog, SkipDialog, SpendDialog, type Naming } from "./dialogs";
 import { Close, LogOut, Logo, Pencil, Plus, SkipForward, Stopwatch } from "./icons";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
-import { Button, Table } from "./Table";
+import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
 import { TimerPanel } from "./TimerPanel";
-import type { Folder, Listing, Me, Routine, SolvedSchedule, Task } from "./types";
+import type { Folder, Limits, Listing, Me, Routine, SolvedSchedule, Task } from "./types";
 
 // What `/oauth/callback` sends back in `?error=` when signing in did not work.
 export const LOGIN_ERRORS: Record<string, string> = {
@@ -156,8 +156,11 @@ export default function App({ loginError }: { loginError?: string }) {
   const [spending, setSpending] = useState<Task | null>(null);
   const [skipping, setSkipping] = useState<Routine | null>(null);
   const [naming, setNaming] = useState<Naming | null>(null);
-  const [tasksVersion, setTasksVersion] = useState(0);
-  const [routinesVersion, setRoutinesVersion] = useState(0);
+  const [tasksReload, setTasksReload] = useState<Reload>({ version: 0, renew: false });
+  const [routinesReload, setRoutinesReload] = useState<Reload>({ version: 0, renew: false });
+  // How many folders there are and what one may be, read with the tasks.
+  const [folderCount, setFolderCount] = useState(0);
+  const [folderLimits, setFolderLimits] = useState<Limits>({});
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
   const solvedFacts = solved ? solveFacts(solved) : "";
@@ -199,6 +202,8 @@ export default function App({ loginError }: { loginError?: string }) {
     setTasksLoaded(true);
     setTasks(data.tasks as Task[]);
     setCompleted(data.completed as Task[]);
+    setFolderCount((data.folders as Folder[] | undefined)?.length ?? 0);
+    setFolderLimits((data.folder_limits as Limits | undefined) ?? {});
   }, []);
   // Anything the page writes changes what the schedule above the tables shows.
   const dataChanged = useCallback(() => setScheduleVersion((version) => version + 1), []);
@@ -250,7 +255,9 @@ export default function App({ loginError }: { loginError?: string }) {
       const result = await api<{ completed: boolean; remaining_min: number }>("POST", `/api/tasks/${task.id}/spend`, {
         minutes,
       });
-      setTasksVersion((version) => version + 1);
+      // A finished task leaves the table, which may bring the new row back
+      // below the limit: only then does it start afresh.
+      setTasksReload((reload) => ({ version: reload.version + 1, renew: result.completed }));
       dataChanged();
       notify(
         result.completed
@@ -267,7 +274,7 @@ export default function App({ loginError }: { loginError?: string }) {
   async function skip(routine: Routine, resumeAfter: string) {
     try {
       await api("POST", `/api/routines/${routine.id}/skip`, { resume_after: resumeAfter });
-      setRoutinesVersion((version) => version + 1);
+      setRoutinesReload((reload) => ({ version: reload.version + 1, renew: false }));
       dataChanged();
       notify(`Routine #${routine.id} is skipped up to and including ${resumeAfter}.`);
     } catch (error) {
@@ -276,7 +283,10 @@ export default function App({ loginError }: { loginError?: string }) {
   }
 
   // Folders group the tasks and change nothing in the schedule, so only the
-  // task table reads them again.
+  // task table reads them again -- leaving whatever is being typed into its
+  // new row as it is.
+  const reloadTasksKeepingNewRow = () => setTasksReload((reload) => ({ version: reload.version + 1, renew: false }));
+
   async function nameFolder(folder: Folder | null, name: string) {
     try {
       if (folder) {
@@ -286,7 +296,7 @@ export default function App({ loginError }: { loginError?: string }) {
         await api("POST", "/api/folders", { name });
         notify(`Folder “${name}” created.`);
       }
-      setTasksVersion((version) => version + 1);
+      reloadTasksKeepingNewRow();
     } catch (error) {
       fail(error);
     }
@@ -297,7 +307,7 @@ export default function App({ loginError }: { loginError?: string }) {
     if (!window.confirm(`Delete the folder “${folder.name}”?${left}`)) return;
     try {
       await api("DELETE", `/api/folders/${folder.id}`);
-      setTasksVersion((version) => version + 1);
+      reloadTasksKeepingNewRow();
       notify(`Folder “${folder.name}” deleted.`);
     } catch (error) {
       fail(error);
@@ -430,7 +440,16 @@ export default function App({ loginError }: { loginError?: string }) {
                     time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
                     choose.
                   </p>
-                  <button type="button" onClick={() => setNaming({ folder: null, name: "" })}>
+                  <button
+                    type="button"
+                    disabled={folderCount >= (folderLimits.max_items ?? Infinity)}
+                    title={
+                      folderCount >= (folderLimits.max_items ?? Infinity)
+                        ? `You have reached the limit of ${folderLimits.max_items} folders.`
+                        : undefined
+                    }
+                    onClick={() => setNaming({ folder: null, name: "" })}
+                  >
                     <Plus />
                     New folder
                   </button>
@@ -441,8 +460,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   fail={fail}
                   onLoaded={onTasksLoaded}
                   onChange={dataChanged}
-                  version={tasksVersion}
-                  renewOnVersion
+                  reload={tasksReload}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
                   )}
@@ -487,7 +505,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   fail={fail}
                   onLoaded={onRoutinesLoaded}
                   onChange={dataChanged}
-                  version={routinesVersion}
+                  reload={routinesReload}
                   actions={(routine) => (
                     <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping(routine)} />
                   )}
@@ -520,6 +538,7 @@ export default function App({ loginError }: { loginError?: string }) {
       />
       <FolderDialog
         naming={naming}
+        maxLength={folderLimits.name_length}
         onDone={(name) => {
           if (naming && name !== null) void nameFolder(naming.folder, name);
           setNaming(null);

@@ -802,20 +802,22 @@ class TestTimeBlockTable(SignedInTestCase):
 
 class TestFolders(SignedInTestCase):
     async def folders(self) -> list[dict]:
-        return await self.listing("/api/folders", "folders")
+        # Read with the tasks they group: that is the one place the page reads them.
+        return await self.listing("/api/tasks", "folders")
 
     async def add_folder(self, name: str = "Work") -> dict:
         response = await self.client.post("/api/folders", json={"name": name})
         self.assertEqual(response.status, 201, await response.text())
         return await response.json()
 
-    async def test_a_folder_is_listed_on_its_own_and_with_the_tasks_it_groups(self):
+    async def test_a_folder_is_listed_with_the_tasks_it_groups_and_what_a_folder_may_be(self):
         created = await self.add_folder()
 
         self.assertEqual(await self.folders(), [created])
-        self.assertEqual(await self.listing("/api/tasks", "folders"), [created])
-        # Nothing the solver places has changed, so Discord is not redrawn.
-        self.assertEqual(self.redrawn, [])
+        self.assertEqual(
+            await self.listing("/api/tasks", "folder_limits"),
+            {"max_items": schedule_provider.max_folders_per_user(), "name_length": 100},
+        )
 
     async def test_a_task_row_puts_the_task_in_a_folder_and_saves_back_unchanged(self):
         work = await self.add_folder()
@@ -842,7 +844,13 @@ class TestFolders(SignedInTestCase):
         await self.add_folder("Work")
         await self.assert_all_refused(
             "/api/folders",
-            {"empty name": {"name": " "}, "taken name": {"name": "work"}, "no name": {}},
+            {
+                "empty name": {"name": " "},
+                "taken name": {"name": "work"},
+                "no name": {},
+                "name as a number": {"name": 5},
+                "too long a name": {"name": "x" * 101},
+            },
         )
         self.assertEqual(len(await self.folders()), 1)
 
@@ -857,7 +865,6 @@ class TestFolders(SignedInTestCase):
         self.assertEqual((await self.client.delete(f"/api/folders/{work['id']}")).status, 204)
         self.assertEqual(await self.folders(), [])
         self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
-        self.assertEqual(self.redrawn, [])
 
         self.assertEqual((await self.client.put(f"/api/folders/{work['id']}", json={"name": "X"})).status, 404)
         self.assertEqual((await self.client.delete(f"/api/folders/{work['id']}")).status, 404)

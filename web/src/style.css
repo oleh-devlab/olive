@@ -877,13 +877,13 @@ select {
   min-width: 150px;
 }
 
-/* A task's name and its folder, side by side in the name's cell. */
-.with-folder {
+/* An item's name and its group, such as a task's folder, side by side in the name's cell. */
+.with-group {
   display: flex;
   gap: 4px;
 }
 
-.in-folder {
+.in-group {
   flex-shrink: 0;
   max-width: 140px;
 }

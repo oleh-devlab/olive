@@ -57,7 +57,7 @@ Below the calendar and the timer, across the whole width, is a card of three tab
 - Routines: ⏭ skips a routine up to and including the date you pick, like `/routine skip`. Editing the row leaves the skip as it is.
 - Time blocks: a one-off block takes a date and time, a daily or weekly one only a time of day. An end before the start means the block runs past midnight.
 
-A row is checked by the same validators as `/task add`, `/routine add_*` and `/timeblock add`, and the limits on how many items there may be are kept by the provider itself, the same for the commands, the agent and the page; so is the rule that a task can only be in a folder that exists. Saving a row replaces the whole item, so a cleared cell (description, deadline, dependencies) really is cleared.
+A row is checked by the same validators as `/task add`, `/routine add_*` and `/timeblock add`, and the limits on how many items there may be are kept by the provider itself, the same for the commands, the agent and the page; so are the rules that a task can only be in a folder that exists and that a folder has a name of at most 100 characters, not another folder's (`schedule_max_folders_per_user` folders at most, 30 by default; **New folder** is greyed out at the limit). Saving a row replaces the whole item, so a cleared cell (description, deadline, dependencies) really is cleared.
 
 ## Changing the page
 

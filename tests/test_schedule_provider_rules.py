@@ -34,7 +34,7 @@ from modules.schedule_exceptions import (  # noqa: E402
     ScheduleLimitError,
     ScheduleValidationError,
 )
-from modules.schedule_models import Folder, Routine, Task, TimeBlock  # noqa: E402
+from modules.schedule_models import SOLVER_TASK_FIELDS, Folder, Routine, Task, TimeBlock  # noqa: E402
 
 USER = 42
 
@@ -311,10 +311,17 @@ class TestFolders(ProviderTestCase):
         self.provider.edit_folder(USER, home, name="HOME")
         self.assertEqual([f.name for f in self.provider.list_folders(USER)], ["Work", "HOME"])
 
-    def test_a_folder_needs_a_name(self):
-        with self.assertRaises(ScheduleValidationError):
-            self.folder("  ")
+    def test_a_folder_needs_a_name_and_not_too_long_a_one(self):
+        # Held by the provider, so a command naming folders one day keeps it too.
+        for name in ("  ", "x" * (schedule_provider.MAX_FOLDER_NAME_LENGTH + 1)):
+            with self.subTest(name=name[:5]), self.assertRaises(ScheduleValidationError):
+                self.folder(name)
         self.assertEqual(self.provider.list_folders(USER), [])
+
+        work = self.folder("Work")
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.edit_folder(USER, work, name="")
+        self.assertEqual(self.provider.get_folder(USER, work).name, "Work")
 
     def test_the_folder_limit_holds(self):
         self.limit(1, "folders")
@@ -331,11 +338,50 @@ class TestFolders(ProviderTestCase):
 
         self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
 
-    def test_folders_do_not_make_the_schedule_solve_again(self):
-        # They group tasks for the reader and change nothing the solver places.
-        before = schedule_provider.data_revision(USER)
-        work = self.folder()
-        self.provider.edit_folder(USER, work, name="Job")
-        self.provider.remove_folder(USER, work)
 
-        self.assertEqual(schedule_provider.data_revision(USER), before)
+class TestWhatMovesTheRevision(ProviderTestCase):
+    """A write moves it when it changes what a solve reads, whoever writes and however."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(schedule_provider._revisions, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_moves(self, write, moves: bool = True):
+        before = schedule_provider.data_revision(USER)
+        write()
+        after = schedule_provider.data_revision(USER)
+        (self.assertNotEqual if moves else self.assertEqual)(after, before)
+
+    def test_what_only_a_person_reads_does_not(self):
+        task_id = self.provider.add_task(USER, task())
+
+        def make_folder():
+            self.folder_id = self.provider.add_folder(USER, Folder(name="Work"))
+
+        self.assert_moves(make_folder, moves=False)
+        self.assert_moves(lambda: self.provider.edit_folder(USER, self.folder_id, name="Job"), moves=False)
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, folder_id=self.folder_id), moves=False)
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, description="Chapter 3"), moves=False)
+        self.assert_moves(lambda: self.provider.remove_folder(USER, self.folder_id), moves=False)
+
+    def test_what_the_solver_reads_does(self):
+        task_id = self.provider.add_task(USER, task())
+
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, name="Read more"))
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, priority=7))
+        self.assert_moves(lambda: self.provider.spend_task_time(USER, task_id, 5))
+
+    def test_writing_back_what_is_there_does_not(self):
+        # As the agent's revert does when nothing was changed after all.
+        self.provider.add_task(USER, task())
+        self.assert_moves(lambda: self.provider.restore_backup(USER, self.provider.create_backup(USER)), moves=False)
+
+    def test_every_field_the_solver_reads_is_one_a_stored_task_has(self):
+        # The revision reads a stored task by the solver's field names: a field
+        # stored under another name would change the schedule unnoticed.
+        stored = schedule_provider.task_to_dict(task())
+        for name in SOLVER_TASK_FIELDS:
+            with self.subTest(name):
+                self.assertIn(name, stored)
