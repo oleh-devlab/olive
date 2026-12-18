@@ -10,11 +10,14 @@ what makes that safe -- a provider call is a synchronous read-modify-write, and
 nothing else runs while it does.
 
 An item goes out in the shape it is stored in (`schedule_provider.task_to_dict`
-and its siblings) and comes back in the same one, so a row read from the API
-saves back as it is: durations in whole minutes, a deadline or a block's bounds
-as ISO timestamps, a routine's times as `HH:MM`. A row is the whole item, though,
-and one read a while ago is no way to change part of it: moving a task into
-another folder has an endpoint of its own, which changes the folder alone.
+and its siblings) and comes back in the same one: durations in whole minutes, a
+deadline or a block's bounds as ISO timestamps, a routine's times as `HH:MM`.
+A row is the whole item, so it is no way to change part of one: moving a task
+into another folder has an endpoint of its own, which changes the folder alone.
+Two ways a row does not yet save back as it was read are in
+`docs/EN/known-issues.md`: a task whose shortest session was never worked out
+gets one, and a row from a listing read before a change made elsewhere puts
+back what it held.
 
 The schedule itself is read, never written: it is the engine's last solve, the
 same one the Discord message shows, and a new solve only when the data has
