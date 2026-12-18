@@ -12,6 +12,8 @@ export interface Context {
   items: Item[];
   limits: Limits;
   defaults: Defaults;
+  // What a table groups its items into, such as the tasks' folders; none if it does not.
+  groups: Item[];
 }
 
 // What a cell shows: its text, or that and more -- a badge, say -- with a class
@@ -32,12 +34,18 @@ export interface Column<T> {
   numeric?: boolean;
   className?: string;
   view: (item: T, context: Context) => Shown;
+  // What a row being edited says the item now holds in this column, when a
+  // save found it changed there meanwhile too: `view`, unless that leaves
+  // out part of what the column edits.
+  now?: (item: T, context: Context) => Shown;
   init: (item: T | null, context: Context) => Draft;
   edit: (draft: Draft, set: (patch: Draft) => void, context: Context, autoFocus: boolean) => ReactNode;
   read: (draft: Draft, row: Row) => void;
 }
 
 export const text = (draft: Draft, key: string): string => (draft[key] as string | undefined) ?? "";
+
+export const shownText = (value: Shown): ReactNode => (typeof value === "object" ? value.text : value);
 
 function readNumber(value: string, label: string): number | null {
   const trimmed = value.trim();
@@ -70,6 +78,112 @@ export function nameColumn<T extends Item>(placeholder: string, required = true)
     ),
     read: (draft, row) => {
       row.name = text(draft, "name").trim();
+    },
+  };
+}
+
+// Items listed under a heading per group they are in, such as tasks by folder.
+// `field` is where an item says which one -- an id, or null for none -- and
+// the key its draft and the row sent to the API keep that under; the listing
+// hands the groups out under `listKey`. One description, which the table's
+// headings and the group picker both read. `path` is where under an item an
+// item is moved to another group and nothing else of it is changed, as a
+// drag does: saving the whole row would put back, from a listing read
+// earlier, whatever had been changed since -- time spent from Discord, say.
+// `summary` is what a heading says of the items under it besides how many,
+// folded or not -- so what a group holds can be read without opening it.
+export interface Grouping<T> {
+  field: keyof T & string;
+  listKey: string;
+  path: string;
+  noun: string;
+  none: string;
+  summary?: (items: T[]) => ReactNode;
+}
+
+export function groupOf<T>(grouping: Grouping<T>, item: T): number | null {
+  return (item[grouping.field] as number | null | undefined) ?? null;
+}
+
+// The group an item is listed under: its own while the listing holds it,
+// else none -- one deleted meanwhile is no place to show it in.
+export function listedGroup<T>(grouping: Grouping<T>, item: T, groups: Item[]): number | null {
+  const group = groupOf(grouping, item);
+  return group !== null && groups.some((other) => other.id === group) ? group : null;
+}
+
+// The sections a grouped listing is shown in, in order: each group, then
+// none, while anything is in it.
+export function sectionIds<T>(grouping: Grouping<T>, items: T[], groups: Item[]): (number | null)[] {
+  const loose = items.some((item) => listedGroup(grouping, item, groups) === null);
+  return [...groups.map((group) => group.id), ...(loose ? [null] : [])];
+}
+
+// The groups folded away, by id, null for the items in none.
+export type Folded = ReadonlySet<number | null>;
+
+// A draft's group as far as the listing knows it: one it does not hold --
+// deleted meanwhile -- is no group, which is how the row shows it, and what
+// saving it would be refused for otherwise.
+export function settleGroup<T>(grouping: Grouping<T>, draft: Draft, groups: Item[]): Draft {
+  const kept = draft[grouping.field];
+  if (kept === "" || (typeof kept === "string" && groups.some((group) => String(group.id) === kept))) return draft;
+  return { ...draft, [grouping.field]: "" };
+}
+
+// A column with the group an item is in picked beside it while the row is
+// edited -- the name's, which has the room. Shown, the group is the heading
+// the row sits under, so the cell says nothing more of it; what a clash says
+// the item now holds there names both.
+export function withGroupPicker<T extends Item>(column: Column<T>, grouping: Grouping<T>): Column<T> {
+  const { field } = grouping;
+  return {
+    ...column,
+    now: (item, context) => {
+      const group = listedGroup(grouping, item, context.groups);
+      const name = context.groups.find((other) => other.id === group)?.name ?? grouping.none;
+      return {
+        text: (
+          <>
+            {shownText((column.now ?? column.view)(item, context))} · {name}
+          </>
+        ),
+      };
+    },
+    init: (item, context) => {
+      const group = item ? groupOf(grouping, item) : null;
+      return settleGroup(
+        grouping,
+        { ...column.init(item, context), [field]: group === null ? "" : String(group) },
+        context.groups,
+      );
+    },
+    edit: (draft, set, context, autoFocus) =>
+      context.groups.length ? (
+        <span className="with-group">
+          {column.edit(draft, set, context, autoFocus)}
+          <select
+            className="in-group"
+            title={grouping.noun}
+            aria-label={grouping.noun}
+            value={text(draft, field)}
+            onChange={(e) => set({ [field]: e.target.value })}
+          >
+            <option value="">{grouping.none}</option>
+            {context.groups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.name}
+              </option>
+            ))}
+          </select>
+        </span>
+      ) : (
+        column.edit(draft, set, context, autoFocus)
+      ),
+    read: (draft, row) => {
+      column.read(draft, row);
+      const group = text(draft, field);
+      row[field] = group ? Number(group) : null;
     },
   };
 }

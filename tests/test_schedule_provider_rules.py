@@ -10,6 +10,7 @@ re-exports the scheduler, so `ortools` comes with them -- and, through
 """
 
 import datetime
+import json
 import sys
 import tempfile
 import types
@@ -28,8 +29,12 @@ import settings  # noqa: E402
 
 from modules import schedule_provider  # noqa: E402
 from modules.schedule_agent_tools import ScheduleAgentTools  # noqa: E402
-from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError  # noqa: E402
-from modules.schedule_models import Routine, Task, TimeBlock  # noqa: E402
+from modules.schedule_exceptions import (  # noqa: E402
+    ScheduleItemNotFoundError,
+    ScheduleLimitError,
+    ScheduleValidationError,
+)
+from modules.schedule_models import SOLVER_TASK_FIELDS, Folder, Routine, Task, TimeBlock  # noqa: E402
 
 USER = 42
 
@@ -231,3 +236,260 @@ class TestDataRevision(ProviderTestCase):
         stored = schedule_provider.get_schedule_file(USER).read_text()
 
         self.assertNotIn("revision", stored)
+
+
+class TestFolders(ProviderTestCase):
+    """A folder groups tasks for the person keeping them; every way into the data keeps it."""
+
+    def folder(self, name: str = "Work") -> int:
+        return self.provider.add_folder(USER, Folder(name=name))
+
+    def filed(self, folder_id: int, name: str = "Read", minutes: int = 30) -> int:
+        new = task(name, minutes)
+        new.folder_id = folder_id
+        return self.provider.add_task(USER, new)
+
+    def test_a_task_is_stored_in_its_folder(self):
+        work = self.folder()
+        task_id = self.filed(work)
+        self.assertEqual(self.provider.get_task(USER, task_id).folder_id, work)
+
+    def test_editing_a_task_elsewhere_keeps_its_folder(self):
+        # `/task edit` and the agent name only the fields they change.
+        work = self.folder()
+        task_id = self.filed(work)
+
+        self.provider.edit_task(USER, task_id, name="Read more")
+        ScheduleAgentTools(USER).edit_task(task_id, duration_min=45)
+
+        stored = self.provider.get_task(USER, task_id)
+        self.assertEqual((stored.name, stored.folder_id), ("Read more", work))
+
+    def test_a_task_cannot_go_into_a_folder_that_is_not_there(self):
+        with self.assertRaises(ScheduleValidationError):
+            self.filed(7)
+        self.assertEqual(self.provider.list_tasks(USER), [])
+
+        task_id = self.provider.add_task(USER, task())
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.edit_task(USER, task_id, folder_id=7)
+        self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
+
+    def test_only_a_whole_number_names_a_folder(self):
+        # `True == 1 == 1.0` in Python; neither may pass for folder 1.
+        self.assertEqual(self.folder(), 1)
+        task_id = self.provider.add_task(USER, task())
+        for folder_id in (True, 1.0, "1"):
+            with self.subTest(folder_id=folder_id), self.assertRaises(ScheduleValidationError):
+                self.provider.edit_task(USER, task_id, folder_id=folder_id)
+        self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
+
+    def test_a_completed_task_keeps_its_folder(self):
+        work = self.folder()
+        task_id = self.filed(work, minutes=30)
+        self.provider.spend_task_time(USER, task_id, 30)
+
+        [done] = self.provider.list_completed_tasks(USER)
+        self.assertEqual(done.folder_id, work)
+
+    def test_removing_a_folder_leaves_its_tasks_in_none(self):
+        work, home = self.folder("Work"), self.folder("Home")
+        open_id = self.filed(work, "Open")
+        done_id = self.filed(work, "Done", minutes=10)
+        other_id = self.filed(home, "Other")
+        self.provider.spend_task_time(USER, done_id, 10)
+
+        self.assertTrue(self.provider.remove_folder(USER, work))
+
+        self.assertEqual([f.name for f in self.provider.list_folders(USER)], ["Home"])
+        self.assertIsNone(self.provider.get_task(USER, open_id).folder_id)
+        self.assertIsNone(self.provider.list_completed_tasks(USER)[0].folder_id)
+        self.assertEqual(self.provider.get_task(USER, other_id).folder_id, home)
+        self.assertFalse(self.provider.remove_folder(USER, work))
+
+    def test_two_folders_cannot_share_a_name(self):
+        self.folder("Work")
+        home = self.folder("Home")
+
+        with self.assertRaises(ScheduleValidationError):
+            self.folder("work")
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.edit_folder(USER, home, name="WORK")
+
+        # Renaming a folder to its own name in other letters is no clash.
+        self.provider.edit_folder(USER, home, name="HOME")
+        self.assertEqual([f.name for f in self.provider.list_folders(USER)], ["Work", "HOME"])
+
+    def test_a_name_is_stored_and_compared_clean(self):
+        # " work " beside "Work" would read as the same folder twice.
+        work = Folder(name="  Deep\twork \n")
+        self.provider.add_folder(USER, work)
+        self.assertEqual(work.name, "Deep work")
+        self.assertEqual(self.provider.get_folder(USER, work.id).name, "Deep work")
+
+        with self.assertRaises(ScheduleValidationError):
+            self.folder(" deep work ")
+        home = self.folder("Home")
+        self.provider.edit_folder(USER, home, name=" Home\r\n")
+        self.assertEqual(self.provider.get_folder(USER, home).name, "Home")
+
+    def test_names_that_look_the_same_are_the_same_name(self):
+        # "й" typed whole, and as "и" with a breve: one name, stored the one way.
+        whole, apart = "Мій", "Мі\u0438\u0306"
+        self.assertNotEqual(whole, apart)
+        mine = self.folder(apart + "  справи")
+        self.assertEqual(self.provider.get_folder(USER, mine).name, whole + " справи")
+        with self.assertRaises(ScheduleValidationError):
+            self.folder(whole + " справи")
+
+        self.folder("Work")
+        for same in ("Work\u200b", "\u200dWORK", "Ｗｏｒｋ", "Work\u00a0"):
+            with self.subTest(same=same), self.assertRaises(ScheduleValidationError):
+                self.folder(same)
+        # A name of nothing that shows is no name.
+        with self.assertRaises(ScheduleValidationError):
+            self.folder("\u200b\u200e")
+        # What shows nothing is not taken out of the name itself: an emoji is held together by one.
+        family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+        self.assertEqual(self.provider.get_folder(USER, self.folder(family)).name, family)
+
+    def test_a_folder_needs_a_name_and_not_too_long_a_one(self):
+        # Held by the provider, so a command naming folders one day keeps it too.
+        for name in ("  ", "\n\t", None, 5, "x" * (schedule_provider.MAX_FOLDER_NAME_LENGTH + 1)):
+            with self.subTest(name=str(name)[:5]), self.assertRaises(ScheduleValidationError):
+                self.folder(name)
+        self.assertEqual(self.provider.list_folders(USER), [])
+        # What counts is the name as stored: blanks around it are not part of it.
+        padded = " " + "x" * schedule_provider.MAX_FOLDER_NAME_LENGTH + " "
+        self.assertEqual(self.provider.get_folder(USER, self.folder(padded)).name, padded.strip())
+
+        work = self.folder("Work")
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.edit_folder(USER, work, name="")
+        self.assertEqual(self.provider.get_folder(USER, work).name, "Work")
+
+    def test_a_folder_id_is_never_given_out_twice(self):
+        # A page or a second tab still holding the id of a deleted folder
+        # must not find it naming a new one.
+        self.folder("Work")
+        home = self.folder("Home")
+        self.provider.remove_folder(USER, home)
+        self.assertNotEqual(self.folder("Garden"), home)
+
+        refused = Folder(name="Garden")
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.add_folder(USER, refused)
+        self.assertIsNone(refused.id)
+
+    def test_nor_once_a_backup_is_put_back(self):
+        # The agent's revert puts the whole file back; a folder made since is
+        # gone again, but its id was given out, and a page may still hold it.
+        self.folder("Work")
+        backup = self.provider.create_backup(USER)
+        later = self.folder("Home")
+        self.provider.restore_backup(USER, backup)
+
+        self.assertEqual([f.name for f in self.provider.list_folders(USER)], ["Work"])
+        self.assertNotEqual(self.folder("Garden"), later)
+        self.assertEqual(backup["last_folder_id"], 1)  # the backup handed in is left as it was
+
+    def test_the_folder_limit_holds(self):
+        self.limit(1, "folders")
+        self.folder("Work")
+        with self.assertRaises(ScheduleLimitError):
+            self.folder("Home")
+
+    def test_a_task_stored_before_there_were_folders_is_in_none(self):
+        task_id = self.provider.add_task(USER, task())
+        path = schedule_provider.get_schedule_file(USER)
+        data = json.loads(path.read_text())
+        del data["tasks"][0]["folder_id"]
+        path.write_text(json.dumps(data))
+
+        self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
+
+
+class TestTheFileOnDisk(ProviderTestCase):
+    """Every write rewrites the user's whole file, so nothing may read a damaged one as empty and write that back."""
+
+    def path(self) -> Path:
+        return schedule_provider.get_schedule_file(USER)
+
+    def test_one_that_is_not_a_schedule_is_kept_aside_and_the_user_starts_over(self):
+        for damaged in (b'{"tasks": [{"id": 1, "na', b"\xff\xfe not text", b"[]"):
+            with self.subTest(damaged=damaged):
+                self.path().write_bytes(damaged)
+                with self.assertLogs(schedule_provider.logger, "ERROR"):
+                    self.assertEqual(self.provider.list_tasks(USER), [])
+                kept = list(self.path().parent.glob(self.path().name + ".unreadable-*"))
+                self.assertEqual([k.read_bytes() for k in kept], [damaged])
+
+                # What is written next goes into a file of its own, not over the kept one.
+                self.provider.add_task(USER, task())
+                self.assertEqual(kept[0].read_bytes(), damaged)
+                self.assertEqual(len(self.provider.list_tasks(USER)), 1)
+                kept[0].unlink()
+                self.path().unlink()
+
+    def test_one_that_cannot_be_read_at_all_is_an_error_not_an_empty_schedule(self):
+        self.path().mkdir()  # opening it fails the way a disk or a permission would
+        with self.assertRaises(OSError):
+            self.provider.list_tasks(USER)
+        with self.assertRaises(OSError):
+            self.provider.add_task(USER, task())
+
+    def test_a_write_cut_short_leaves_the_file_as_it_was(self):
+        self.provider.add_task(USER, task("Kept"))
+        full = mock.patch("core.json_file.os.fsync", side_effect=OSError("No space left on device"))
+        with full, self.assertRaises(OSError):
+            self.provider.add_task(USER, task("Lost"))
+        self.assertEqual([t.name for t in self.provider.list_tasks(USER)], ["Kept"])
+        self.assertEqual([p.name for p in self.path().parent.iterdir()], [self.path().name])
+
+
+class TestWhatMovesTheRevision(ProviderTestCase):
+    """A write moves it when it changes what a solve reads, whoever writes and however."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(schedule_provider._revisions, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_moves(self, write, moves: bool = True):
+        before = schedule_provider.data_revision(USER)
+        write()
+        after = schedule_provider.data_revision(USER)
+        (self.assertNotEqual if moves else self.assertEqual)(after, before)
+
+    def test_what_only_a_person_reads_does_not(self):
+        task_id = self.provider.add_task(USER, task())
+
+        def make_folder():
+            self.folder_id = self.provider.add_folder(USER, Folder(name="Work"))
+
+        self.assert_moves(make_folder, moves=False)
+        self.assert_moves(lambda: self.provider.edit_folder(USER, self.folder_id, name="Job"), moves=False)
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, folder_id=self.folder_id), moves=False)
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, description="Chapter 3"), moves=False)
+        self.assert_moves(lambda: self.provider.remove_folder(USER, self.folder_id), moves=False)
+
+    def test_what_the_solver_reads_does(self):
+        task_id = self.provider.add_task(USER, task())
+
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, name="Read more"))
+        self.assert_moves(lambda: self.provider.edit_task(USER, task_id, priority=7))
+        self.assert_moves(lambda: self.provider.spend_task_time(USER, task_id, 5))
+
+    def test_writing_back_what_is_there_does_not(self):
+        # As the agent's revert does when nothing was changed after all.
+        self.provider.add_task(USER, task())
+        self.assert_moves(lambda: self.provider.restore_backup(USER, self.provider.create_backup(USER)), moves=False)
+
+    def test_every_field_the_solver_reads_is_one_a_stored_task_has(self):
+        # The revision reads a stored task by the solver's field names: a field
+        # stored under another name would change the schedule unnoticed.
+        stored = schedule_provider.task_to_dict(task())
+        for name in SOLVER_TASK_FIELDS:
+            with self.subTest(name):
+                self.assertIn(name, stored)

@@ -58,11 +58,6 @@ This project relies on the following Git submodules to extend its core functiona
 
 ## Setup Instructions
 
-### Ukrainian
-[Ukrainian version of the initial setup instructions](/docs/UK/setup-instructions.md) located in `docs/UK/setup-instructions.md`.
-
-### English
-
 1. Clone the repository and navigate to its directory:
     ```bash
     git clone https://github.com/oleh-devlab/olive.git
@@ -94,8 +89,9 @@ This project relies on the following Git submodules to extend its core functiona
     - If you have made changes to the `requirements.txt` file to exclude certain dependencies, we recommend reverting it to its original state after the installation is complete to avoid conflicts when working with Git.
     - *Tip:* You can quickly revert the file by running `git checkout -- requirements.txt` or `git restore requirements.txt`.
 7. *(Optional)* Fill in `phrases.json`.
-    - Comprehensive documentation for `phrases.json` is currently unavailable, so you will need to check the source code to fill in the parts you want to change. However, you can review the multi-server format documentation: [English](/docs/EN/walkthroughs/multi-server-phrases.md) | [Ukrainian](/docs/UK/walkthroughs/multi-server-phrases.md).
-8. Run the bot:
+    - Comprehensive documentation for `phrases.json` is currently unavailable, so you will need to check the source code to fill in the parts you want to change. However, you can review the [multi-server format documentation](/docs/multi-server-phrases.md).
+8. *(Optional)* Turn on the schedule web editor: see [docs/schedule-web.md](/docs/schedule-web.md).
+9. Run the bot:
     ```bash
     # Make sure you are in the `src` directory
     cd src
@@ -106,5 +102,6 @@ This project relies on the following Git submodules to extend its core functiona
 
 ## Notes
 
-- **Schedule web editor.** Optional: a page where users edit their schedule's tasks, routines and time blocks as tables, signed in with Discord. Off until configured — see [schedule web editor](/docs/EN/schedule-web.md) | [Ukrainian](/docs/UK/schedule-web.md).
-- **Reloading cogs.** `/reload_cogs` restarts a cog, but it does **not** pick up changes made in `src/core/` or `src/modules/` — those need a full bot restart. See [cog hot reloading](/docs/EN/cog_hot_reloading.md) | [Ukrainian](/docs/UK/cog_hot_reloading.md).
+- **Known issues.** Bugs that were found and are not fixed yet, with what the fix should be: [known issues](/docs/known-issues.md).
+- **Schedule web editor.** Optional: a page where users edit their schedule's tasks, routines and time blocks as tables, signed in with Discord. Off until configured — see [schedule web editor](/docs/schedule-web.md).
+- **Reloading cogs.** `/reload_cogs` restarts a cog, but it does **not** pick up changes made in `src/core/` or `src/modules/` — those need a full bot restart. See [cog hot reloading](/docs/cog_hot_reloading.md).

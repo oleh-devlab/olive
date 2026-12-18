@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { botClock, clock, dayOf, minuteOf, shortDate } from "./calendar";
+import { formatMinutes } from "./dates";
 import { ChevronsLeft, ChevronsRight, Pause, Play } from "./icons";
 import {
   MAX_MIN,
@@ -45,9 +46,6 @@ function focusOf(schedule: SolvedSchedule | null, now: number): { entry: Schedul
   const next = sessions.find((item) => Date.parse(item.start) > now);
   return next ? { entry: next, now: false } : null;
 }
-
-const duration = (minutes: number): string =>
-  minutes >= 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}` : `${minutes} min`;
 
 // A timer for the task being worked on, in a panel beside the calendar -- as
 // tall as the calendar, its contents staying in sight as that scrolls -- that
@@ -251,7 +249,7 @@ export function TimerPanel({ schedule, tasks, open, onToggle, onLog, foldedInto 
                 )}
               </p>
               <p className="muted panel-facts">
-                {task ? `Break after: ${duration(task.break_duration)} · ${duration(task.duration)} left on the task` : ""}
+                {task ? `Break after: ${formatMinutes(task.break_duration)} · ${formatMinutes(task.duration)} left on the task` : ""}
               </p>
             </div>
 

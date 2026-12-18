@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "./api";
-import { SkipDialog, SpendDialog } from "./dialogs";
-import { LogOut, Logo, SkipForward, Stopwatch } from "./icons";
+import { FolderDialog, SkipDialog, SpendDialog, type Naming } from "./dialogs";
+import { sectionIds, type Folded } from "./columns";
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Close,
+  LogOut,
+  Logo,
+  Pencil,
+  Plus,
+  Search,
+  SkipForward,
+  Stopwatch,
+} from "./icons";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
-import { Button, Table } from "./Table";
+import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
 import { TimerPanel } from "./TimerPanel";
-import type { Listing, Me, Routine, SolvedSchedule, Task } from "./types";
+import type { Folder, Limits, Listing, Me, Routine, SolvedSchedule, Task } from "./types";
 
 // What `/oauth/callback` sends back in `?error=` when signing in did not work.
 export const LOGIN_ERRORS: Record<string, string> = {
@@ -28,12 +40,15 @@ const TABS = [
 // the calendar's toolbar, where it takes no width of its own.
 const STACKED_BELOW_PX = 760;
 const PANEL_PX = 248;
-// The only three things the page keeps in the browser: whether the panel was
-// left folded, how many days the calendar was last set to show, and whether
-// it was told not to scroll inside itself.
+// The only four things the page keeps in the browser: whether the panel was
+// left folded, how many days the calendar was last set to show, whether it
+// was told not to scroll inside itself, and which folders were left folded.
 const PANEL_KEY = "olive.panel";
 const DAYS_KEY = "olive.days";
 const SCROLL_KEY = "olive.scroll";
+// Folder ids are a user's own, so whose they are is part of the key: two
+// people signing in from one browser fold their own folders.
+const foldedKey = (userId: string) => `olive.folded.${userId}`;
 const DAY_CHOICES = [1, 3, 7];
 
 function panelOpenAtStart(): boolean {
@@ -77,6 +92,32 @@ function keepScroll(on: boolean) {
     window.localStorage.setItem(SCROLL_KEY, on ? "on" : "off");
   } catch {
     // Not kept: the next visit scrolls inside again.
+  }
+}
+
+function foldedAtStart(userId: string): Folded {
+  try {
+    const kept: unknown = JSON.parse(window.localStorage.getItem(foldedKey(userId)) ?? "[]");
+    if (Array.isArray(kept)) {
+      return new Set(kept.filter((id): id is number | null => id === null || Number.isInteger(id)));
+    }
+  } catch {
+    // Nothing kept, or nothing readable: all open, then.
+  }
+  return new Set();
+}
+
+// Written only when it differs from what is kept -- nothing kept reads as
+// nothing folded: the page reading it back at the start, or a folder gone
+// that was not folded, writes nothing.
+function keepFolded(userId: string, folded: Folded) {
+  try {
+    const value = JSON.stringify([...folded].sort((a, b) => (a ?? -1) - (b ?? -1)));
+    if ((window.localStorage.getItem(foldedKey(userId)) ?? "[]") !== value) {
+      window.localStorage.setItem(foldedKey(userId), value);
+    }
+  } catch {
+    // Not kept: the next visit opens them all again.
   }
 }
 
@@ -145,18 +186,45 @@ function tabFromHash(): string {
 }
 
 type View = { kind: "loading" } | { kind: "login"; error?: string } | { kind: "app"; me: Me };
-type Status = { text: string; kind: "ok" | "error" };
+// What the line under the tabs says; something done can come with a way to
+// undo it, which stays offered while the line does.
+type Status = { text: string; kind: "ok" | "error"; undo?: () => void };
+
+// What a refused request means for the page as a whole, if anything: signed
+// out, or no longer someone with a schedule channel -- whatever was asked,
+// the sign-in page then says why. Anything else is the request's own to say.
+function sessionEnd(error: ApiError): View | null {
+  if (error.status === 401) return { kind: "login", error: "Your session has ended. Please sign in again." };
+  if (error.status === 403 && !error.message.startsWith("Cross-origin")) {
+    return { kind: "login", error: LOGIN_ERRORS.no_channel };
+  }
+  return null;
+}
 
 export default function App({ loginError }: { loginError?: string }) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [status, setStatus] = useState<Status>({ text: "", kind: "ok" });
+  // The message the pointer or the focus is on, which waits for them to
+  // leave before it fades -- the Undo in it is what they may be reaching
+  // for. Kept as which message, so the next one is not held by it.
+  const [heldStatus, setHeldStatus] = useState<Status | null>(null);
   const [tab, setTab] = useState(tabFromHash);
   const [completed, setCompleted] = useState<Task[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [spending, setSpending] = useState<Task | null>(null);
   const [skipping, setSkipping] = useState<Routine | null>(null);
-  const [tasksVersion, setTasksVersion] = useState(0);
-  const [routinesVersion, setRoutinesVersion] = useState(0);
+  const [naming, setNaming] = useState<Naming | null>(null);
+  const [tasksReload, setTasksReload] = useState<Reload>({ version: 0, renew: false });
+  const [routinesReload, setRoutinesReload] = useState<Reload>({ version: 0, renew: false });
+  // The folders and what one may be, read with the tasks; which of them are
+  // folded away, kept across visits.
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [folded, setFolded] = useState<Folded>(new Set());
+  const [folderLimits, setFolderLimits] = useState<Limits>({});
+  // What the tasks are searched for, in their names, descriptions and
+  // folders; kept while the page is open, never stored.
+  const [query, setQuery] = useState("");
+  const searching = query.trim() !== "";
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
   const solvedFacts = solved ? solveFacts(solved) : "";
@@ -183,14 +251,12 @@ export default function App({ loginError }: { loginError?: string }) {
   // Where the folded timer goes: a place in the calendar's toolbar.
   const [timerSlot, setTimerSlot] = useState<HTMLElement | null>(null);
 
-  const notify = useCallback((text: string) => setStatus({ text, kind: "ok" }), []);
+  const notify = useCallback((text: string, undo?: () => void) => setStatus({ text, kind: "ok", undo }), []);
 
   const fail = useCallback((error: unknown) => {
     const failure = error instanceof ApiError ? error : new ApiError(String(error));
-    if (failure.status === 401) return setView({ kind: "login", error: "Your session has ended. Please sign in again." });
-    if (failure.status === 403 && !failure.message.startsWith("Cross-origin")) {
-      return setView({ kind: "login", error: LOGIN_ERRORS.no_channel });
-    }
+    const ended = sessionEnd(failure);
+    if (ended) return setView(ended);
     setStatus({ text: failure.message, kind: "error" });
   }, []);
 
@@ -198,22 +264,27 @@ export default function App({ loginError }: { loginError?: string }) {
     setTasksLoaded(true);
     setTasks(data.tasks as Task[]);
     setCompleted(data.completed as Task[]);
+    setFolders((data.folders as Folder[] | undefined) ?? []);
+    setFolderLimits((data.folder_limits as Limits | undefined) ?? {});
   }, []);
   // Anything the page writes changes what the schedule above the tables shows.
   const dataChanged = useCallback(() => setScheduleVersion((version) => version + 1), []);
 
-  // A message about something that went right fades; an error stays until the next one.
+  // A message about something that went right fades -- one offering an undo
+  // more slowly, to leave time to reach it; an error stays until the next one.
   useEffect(() => {
-    if (status.kind !== "ok" || !status.text) return;
-    const timer = window.setTimeout(() => setStatus({ text: "", kind: "ok" }), 5000);
+    if (status.kind !== "ok" || !status.text || heldStatus === status) return;
+    const timer = window.setTimeout(() => setStatus({ text: "", kind: "ok" }), status.undo ? 10000 : 5000);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [status, heldStatus]);
 
   useEffect(() => {
     let cancelled = false;
     api<Me>("GET", "/api/me").then(
       (me) => {
-        if (!cancelled) setView({ kind: "app", me });
+        if (cancelled) return;
+        setView({ kind: "app", me });
+        setFolded(foldedAtStart(me.id));
       },
       (error: ApiError) => {
         if (cancelled) return;
@@ -229,6 +300,13 @@ export default function App({ loginError }: { loginError?: string }) {
   useEffect(() => {
     if (view.kind === "app") window.history.replaceState(null, "", `#${tab}`);
   }, [tab, view.kind]);
+
+  // Whatever folds or unfolds them -- a heading, Fold all, a folder gone --
+  // the folded folders are kept as they now are.
+  const userId = view.kind === "app" ? view.me.id : null;
+  useEffect(() => {
+    if (userId) keepFolded(userId, folded);
+  }, [userId, folded]);
 
   async function logout() {
     try {
@@ -249,7 +327,9 @@ export default function App({ loginError }: { loginError?: string }) {
       const result = await api<{ completed: boolean; remaining_min: number }>("POST", `/api/tasks/${task.id}/spend`, {
         minutes,
       });
-      setTasksVersion((version) => version + 1);
+      // A finished task leaves the table, which may bring the new row back
+      // below the limit: only then does it start afresh.
+      setTasksReload((reload) => ({ version: reload.version + 1, renew: result.completed }));
       dataChanged();
       notify(
         result.completed
@@ -266,13 +346,56 @@ export default function App({ loginError }: { loginError?: string }) {
   async function skip(routine: Routine, resumeAfter: string) {
     try {
       await api("POST", `/api/routines/${routine.id}/skip`, { resume_after: resumeAfter });
-      setRoutinesVersion((version) => version + 1);
+      setRoutinesReload((reload) => ({ version: reload.version + 1, renew: false }));
       dataChanged();
       notify(`Routine #${routine.id} is skipped up to and including ${resumeAfter}.`);
     } catch (error) {
       fail(error);
     }
   }
+
+  // Folders group the tasks and change nothing in the schedule, so only the
+  // task table reads them again -- leaving whatever is being typed into its
+  // new row as it is.
+  const reloadTasksKeepingNewRow = () => setTasksReload((reload) => ({ version: reload.version + 1, renew: false }));
+
+  // Null once saved; else why the server refused the name, which the dialog
+  // says over the name as typed. It also stores the name cleaned, so what it
+  // answers with is what the page calls the folder.
+  async function nameFolder(folder: Folder | null, name: string): Promise<string | null> {
+    try {
+      if (folder) {
+        const renamed = await api<Folder>("PUT", `/api/folders/${folder.id}`, { name });
+        notify(`Folder “${folder.name}” renamed to “${renamed.name}”.`);
+      } else {
+        const created = await api<Folder>("POST", "/api/folders", { name });
+        notify(`Folder “${created.name}” created.`);
+      }
+      reloadTasksKeepingNewRow();
+      return null;
+    } catch (error) {
+      if (error instanceof ApiError && !sessionEnd(error)) return error.message;
+      fail(error);
+      return null;
+    }
+  }
+
+  async function deleteFolder(folder: Folder, inside: number) {
+    const left = inside ? ` Its ${inside} task${inside === 1 ? "" : "s"} will stay, in no folder.` : "";
+    if (!window.confirm(`Delete the folder “${folder.name}”?${left}`)) return;
+    try {
+      await api("DELETE", `/api/folders/${folder.id}`);
+      reloadTasksKeepingNewRow();
+      notify(`Folder “${folder.name}” deleted.`);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  // What Fold all folds: every section the tasks are shown in; it unfolds
+  // them all instead once none is open.
+  const sections = TASKS.grouping ? sectionIds(TASKS.grouping, tasks, folders) : [];
+  const anyOpen = sections.some((id) => !folded.has(id));
 
   const counts: Record<string, number | null> = {
     tasks: view.kind === "app" && tasksLoaded ? tasks.length : null,
@@ -388,26 +511,108 @@ export default function App({ loginError }: { loginError?: string }) {
                     </button>
                   ))}
                 </nav>
-                <p id="status" className={`status ${status.kind}`} role="status" aria-live="polite">
+                <p
+                  id="status"
+                  className={`status ${status.kind}`}
+                  role="status"
+                  aria-live="polite"
+                  onPointerEnter={() => setHeldStatus(status)}
+                  onPointerLeave={() => setHeldStatus(null)}
+                  onFocus={() => setHeldStatus(status)}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) setHeldStatus(null);
+                  }}
+                >
                   {status.text}
+                  {status.undo && (
+                    <button
+                      type="button"
+                      className="link status-undo"
+                      onClick={() => {
+                        const undo = status.undo;
+                        setStatus({ text: "", kind: "ok" });
+                        undo?.();
+                      }}
+                    >
+                      Undo
+                    </button>
+                  )}
                 </p>
               </div>
 
               <div id="tab-tasks" role="tabpanel" hidden={tab !== "tasks"}>
-                <p className="muted hint">
-                  The schedule above and the one in Discord are recalculated as soon as you save. Duration is the time
-                  still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot choose.
-                </p>
+                <div className="hint-row">
+                  <p className="muted hint">
+                    The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
+                    time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
+                    choose.{folders.length > 0 && " Drag a task by its number onto a folder to move it there."}
+                  </p>
+                  {(tasks.length > 0 || folders.length > 0) && (
+                    <label className="search">
+                      <Search />
+                      <span className="sr-only">Search tasks and folders</span>
+                      <input
+                        type="search"
+                        placeholder={folders.length > 0 ? "Search tasks and folders" : "Search tasks"}
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setQuery("");
+                        }}
+                      />
+                    </label>
+                  )}
+                  {folders.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={searching}
+                      title={searching ? "Everything found is shown while searching" : undefined}
+                      onClick={() => setFolded(anyOpen ? new Set(sections) : new Set())}
+                    >
+                      {anyOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
+                      {anyOpen ? "Fold all" : "Unfold all"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={folders.length >= (folderLimits.max_items ?? Infinity)}
+                    title={
+                      folders.length >= (folderLimits.max_items ?? Infinity)
+                        ? `You have reached the limit of ${folderLimits.max_items} folders.`
+                        : undefined
+                    }
+                    onClick={() => setNaming({ folder: null })}
+                  >
+                    <Plus />
+                    New folder
+                  </button>
+                </div>
                 <Table
                   config={TASKS}
                   notify={notify}
                   fail={fail}
                   onLoaded={onTasksLoaded}
                   onChange={dataChanged}
-                  version={tasksVersion}
-                  renewOnVersion
+                  reload={tasksReload}
+                  folding={[folded, setFolded]}
+                  query={query}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
+                  )}
+                  groupActions={(folder, inside) => (
+                    <>
+                      <Button
+                        icon={<Pencil />}
+                        title={`Rename “${folder.name}”`}
+                        onClick={() => setNaming({ folder })}
+                      />
+                      <Button
+                        icon={<Close />}
+                        title={`Delete “${folder.name}”`}
+                        className="danger"
+                        onClick={() => void deleteFolder(folder, inside.length)}
+                      />
+                    </>
                   )}
                 />
                 <details id="history">
@@ -435,7 +640,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   fail={fail}
                   onLoaded={onRoutinesLoaded}
                   onChange={dataChanged}
-                  version={routinesVersion}
+                  reload={routinesReload}
                   actions={(routine) => (
                     <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping(routine)} />
                   )}
@@ -465,6 +670,12 @@ export default function App({ loginError }: { loginError?: string }) {
           if (spending && minutes !== null) void spend(spending, minutes);
           setSpending(null);
         }}
+      />
+      <FolderDialog
+        naming={naming}
+        maxLength={folderLimits.name_length}
+        save={(name) => nameFolder(naming?.folder ?? null, name)}
+        onClose={() => setNaming(null)}
       />
       <SkipDialog
         routine={skipping}

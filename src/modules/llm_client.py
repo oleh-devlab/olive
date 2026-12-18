@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 
 import settings
+from core.json_file import write_json
 from core.utils import get_phrases
 from modules.llm_rate_limiter import ModelConfig, RateLimitExceeded
 
@@ -139,7 +140,7 @@ class LLMClient:
         """Close the API client and save the current limits state to disk."""
         try:
             data = {model.name: model.to_dict() for model in self.models}
-            self.state_file.write_text(json.dumps(data, indent=4), encoding="utf-8")
+            write_json(self.state_file, data, indent=4)
             logger.info("Saved LLM rate limits state to %s", self.state_file)
         except Exception as e:
             logger.error("Failed to save LLM rate limits state: %s", e)

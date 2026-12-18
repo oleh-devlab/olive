@@ -26,13 +26,6 @@
   --radius: 10px;
   --radius-sm: 6px;
   --shadow: 0 1px 2px rgb(27 31 24 / 6%), 0 2px 6px rgb(27 31 24 / 5%);
-  /* The header's bar, in the olive itself, and what is written on it. */
-  --bar-bg: #34480f;
-  --bar-text: #f4f7ec;
-  --bar-muted: rgb(244 247 236 / 72%);
-  /* The timer's card, darker olive. */
-  --hero-from: #3f5816;
-  --hero-to: #24330b;
   /* What the calendar draws each kind of entry in, and how strongly an
      entry's background is tinted with it. */
   --task: #257de0;
@@ -66,9 +59,6 @@
     --block: #79806f;
     --tint: 30%;
     --now: #ff6369;
-    --bar-bg: #1e2a0c;
-    --hero-from: #2c3e0f;
-    --hero-to: #172009;
   }
 }
 
@@ -124,8 +114,8 @@ body {
 
 /* --- Header --- */
 
-/* The olive bar along the top. What is written on it takes its own colours,
-   the page's own inks being made for the page's light surfaces. */
+/* The bar along the top, on the page's surface like the cards below it. Its
+   edge is a shadow rather than a border, so it is no taller for it. */
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -133,9 +123,9 @@ body {
   justify-content: space-between;
   gap: 2px 12px;
   padding: 6px 12px;
-  background: var(--bar-bg);
-  color: var(--bar-text);
-  --muted: var(--bar-muted);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 -1px 0 var(--border);
 }
 
 .bar h1 {
@@ -154,14 +144,14 @@ body {
   flex-shrink: 0;
 }
 
-/* The mark on a light disc, which the olive of the bar would swallow. */
+/* The mark on a disc of the accent's own tint. */
 .logo-mark {
   display: inline-grid;
   place-items: center;
   width: 21px;
   height: 21px;
   border-radius: 50%;
-  background: #f4f7ec;
+  background: var(--accent-soft);
 }
 
 .logo-mark .logo {
@@ -172,7 +162,7 @@ body {
 .brand {
   font-weight: 500;
   letter-spacing: 0.04em;
-  color: var(--bar-muted);
+  color: var(--muted);
 }
 
 .who {
@@ -189,7 +179,7 @@ body {
 }
 
 #who-name {
-  color: var(--bar-text);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -200,21 +190,21 @@ body {
   width: 21px;
   height: 21px;
   border-radius: 50%;
-  background: #c5e17a;
-  color: #1d2908;
+  background: var(--accent);
+  color: var(--accent-text);
   font-size: 11.5px;
   font-weight: 700;
 }
 
 #logout {
   padding: 0 4px;
-  color: var(--bar-muted);
+  color: var(--muted);
 }
 
 #logout:hover {
-  background: rgb(255 255 255 / 12%);
+  background: var(--row-hover);
   border-color: transparent;
-  color: var(--bar-text);
+  color: var(--text);
 }
 
 /* What the Discord message says above the schedule, between the title and
@@ -291,6 +281,52 @@ main {
   font-size: 12.5px;
 }
 
+/* A tab's hint, with what the tab offers besides its table beside it. */
+/* Where the text has no room for a readable line beside them, such as on a
+   phone, the buttons go under it. */
+.hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.hint-row .hint {
+  flex: 1 1 24em;
+  margin: 0;
+}
+
+.hint-row button {
+  flex-shrink: 0;
+}
+
+/* While searching, a folder's heading folds nothing away. */
+.group-toggle[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* The tasks' search, beside the buttons over them. */
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 16rem;
+  min-width: 10rem;
+}
+
+.search .search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.search input {
+  width: 100%;
+  padding-left: 30px;
+}
+
 .error {
   color: var(--danger);
 }
@@ -306,6 +342,11 @@ main {
 
 .status.error {
   color: var(--danger);
+}
+
+.status-undo {
+  margin-left: 8px;
+  font-weight: 600;
 }
 
 .status.ok:not(:empty)::before {
@@ -654,6 +695,119 @@ tr.saving {
   opacity: 0.6;
 }
 
+/* A field a save found changed meanwhile there too: the cell holds the user's edit. */
+tr.editing td.clash {
+  background: var(--warn-bg);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--warn) 55%, transparent);
+}
+
+.clash-now {
+  display: block;
+  margin-top: 3px;
+  color: var(--warn);
+  font-size: 0.8rem;
+  line-height: 1.25;
+  cursor: help;
+}
+
+/* A group's heading, such as a folder's: the row that folds it away. Its
+   first cell is a header for the rows under it, not a column's heading. */
+tbody tr.group-head,
+tbody tr.group-head:hover {
+  background: var(--surface-2);
+}
+
+tr.group-head th {
+  padding-block: 3px;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  color: inherit;
+  background: none;
+}
+
+.group-toggle {
+  vertical-align: middle;
+  gap: 6px;
+  margin-left: -4px;
+  padding: 1px 4px;
+  font-weight: 650;
+}
+
+/* Framed only when pointed at, as a ghost button is, but what it says is a
+   heading, so in the text's colour rather than a ghost's muted one. */
+button.ghost.group-toggle {
+  color: var(--text);
+}
+
+.group-toggle .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+
+/* What a group holds besides how many, beside its name. */
+.group-summary {
+  vertical-align: middle;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.group-empty td {
+  font-size: 12.5px;
+}
+
+/* What a row is dragged by into another group, such as a task into a
+   folder: its id, with a grip that shows on the row the pointer is over.
+   Only that, so the rest of the row's text can still be selected. The grip
+   keeps its room while hidden, or the column would change width with it. */
+.handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.handle[draggable="true"] {
+  cursor: grab;
+}
+
+.icon.grip {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+tr:hover .handle[draggable="true"] .icon.grip {
+  opacity: 0.8;
+}
+
+tr.dragging {
+  opacity: 0.45;
+}
+
+tbody.drop-target > tr > td,
+tbody.drop-target > tr > th {
+  background: var(--accent-soft);
+}
+
+tbody.drop-target tr.group-head th {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
 tfoot tr.new {
   background: var(--surface-2);
 }
@@ -828,6 +982,19 @@ select {
   min-width: 150px;
 }
 
+/* An item's name and its group, such as a task's folder, side by side in the name's cell. */
+.with-group {
+  display: flex;
+  gap: 4px;
+}
+
+/* It gives way before the name does: always there in the new row once
+   there is a group, it would otherwise widen the name's column on a phone. */
+.in-group {
+  min-width: 72px;
+  max-width: 140px;
+}
+
 .in-datetime {
   width: auto;
 }
@@ -923,6 +1090,21 @@ dialog::backdrop {
 dialog input {
   width: auto;
   padding: 4px 8px;
+}
+
+#folder-name {
+  width: 100%;
+}
+
+/* Why the server refused a folder's name, under the name as typed. */
+.dialog-refused {
+  margin: 6px 0 0;
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.dialog-refused:empty {
+  display: none;
 }
 
 .dialog-actions {
@@ -1315,26 +1497,9 @@ dialog input {
   margin-bottom: 0;
 }
 
-/* The timer, on a dark olive card of its own: the one thing on the page that
-   moves. Its colours are the page's roles, set again for that card, so what
-   is inside it -- buttons, fields -- needs no styles of its own. */
+/* The timer, a card like the calendar beside it, in the page's own colours. */
 .panel {
   padding: 8px 10px;
-  border-color: transparent;
-  background: linear-gradient(165deg, var(--hero-from), var(--hero-to));
-  color: #f1f5e8;
-  --text: #f1f5e8;
-  --muted: rgb(241 245 232 / 70%);
-  --surface: rgb(255 255 255 / 9%);
-  --surface-2: rgb(255 255 255 / 7%);
-  --border: rgb(255 255 255 / 16%);
-  --border-strong: rgb(255 255 255 / 24%);
-  --row-hover: rgb(255 255 255 / 16%);
-  --accent: #c5e17a;
-  --accent-text: #1d2908;
-  --accent-soft: rgb(197 225 122 / 16%);
-  --focus: rgb(197 225 122 / 60%);
-  --danger: #ffa8a8;
 }
 
 .panel-body {
@@ -1432,11 +1597,6 @@ dialog input {
   height: 16px;
 }
 
-.panel-run:not(.primary) {
-  background: rgb(255 255 255 / 14%);
-  border-color: rgb(255 255 255 / 30%);
-}
-
 .panel .panel-clock {
   margin: 0;
   font-size: 38px;
@@ -1517,7 +1677,7 @@ dialog input {
   margin-inline: -1px;
   padding-right: 6px;
   border: 1px solid var(--border-strong);
-  background: rgb(0 0 0 / 18%);
+  background: var(--surface);
   font-size: 12px;
   color: var(--muted);
 }

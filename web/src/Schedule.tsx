@@ -16,6 +16,7 @@ import {
   type Segment,
   type Spacing,
 } from "./calendar";
+import { formatMinutes } from "./dates";
 import { Alert, ChevronLeft, ChevronRight, Refresh } from "./icons";
 import type { EntryType, ScheduleEntry, SolvedSchedule, Task } from "./types";
 
@@ -591,9 +592,7 @@ export function planFacts(schedule: SolvedSchedule): string {
 
 function every(seconds: number): string {
   const minutes = Math.round(seconds / 60);
-  if (minutes < 1) return `${Math.round(seconds)} s`;
-  if (minutes < 60) return `${minutes} min`;
-  return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+  return minutes < 1 ? `${Math.round(seconds)} s` : formatMinutes(minutes);
 }
 
 function Legend() {
