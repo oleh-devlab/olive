@@ -18,6 +18,12 @@ export function displayDateTime(iso: string | null | undefined): string {
   return `${m[3]}.${m[2]}${year} ${m[4]}:${m[5]}`;
 }
 
+// "45 min", "2 h", "2 h 30 min".
+export function formatMinutes(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+}
+
 export function isPast(iso: string | null | undefined): boolean {
   return Boolean(iso) && new Date(iso as string) < new Date();
 }

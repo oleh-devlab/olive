@@ -12,7 +12,7 @@ import {
   type Column,
   type Grouping,
 } from "./columns";
-import { skippedUntil } from "./dates";
+import { displayDateTime, formatMinutes, isPast, isSoon, skippedUntil } from "./dates";
 import type { TableConfig } from "./Table";
 import type { Routine, Task, TimeBlock } from "./types";
 
@@ -20,7 +20,39 @@ const PRIORITY_TITLE = "Priority: 0 — anywhere; 1–10 — the higher, the ear
 // Under the tables whose priority column is headed only "P.".
 const PRIORITY_NOTE = "P. — priority: 0 places it anywhere; 1–10, the higher, the earlier.";
 
-const FOLDERS: Grouping<Task> = { field: "folder_id", listKey: "folders", noun: "Folder", none: "No folder" };
+const FOLDERS: Grouping<Task> = {
+  field: "folder_id",
+  listKey: "folders",
+  noun: "Folder",
+  none: "No folder",
+  summary: folderSummary,
+};
+
+// What a folder holds, at a glance: the time its tasks still need, and the
+// nearest deadline among them, marked as the Deadline column marks it.
+function folderSummary(tasks: Task[]) {
+  const left = tasks.reduce((sum, task) => sum + task.duration, 0);
+  const due = tasks
+    .map((task) => task.deadline)
+    .filter((deadline): deadline is string => deadline !== null)
+    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0];
+  if (!left && !due) return null;
+  return (
+    <>
+      {left > 0 && <span>{formatMinutes(left)} left</span>}
+      {due &&
+        (isPast(due) ? (
+          <span className="badge overdue" title="A deadline in this folder has passed">
+            due {displayDateTime(due)}
+          </span>
+        ) : (
+          <span className={isSoon(due) ? "badge soon" : undefined} title="The nearest deadline in this folder">
+            due {displayDateTime(due)}
+          </span>
+        ))}
+    </>
+  );
+}
 
 export const TASKS: TableConfig<Task> = {
   id: "tasks",

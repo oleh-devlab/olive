@@ -145,7 +145,9 @@ function tabFromHash(): string {
 }
 
 type View = { kind: "loading" } | { kind: "login"; error?: string } | { kind: "app"; me: Me };
-type Status = { text: string; kind: "ok" | "error" };
+// What the line under the tabs says; something done can come with a way to
+// undo it, which stays offered while the line does.
+type Status = { text: string; kind: "ok" | "error"; undo?: () => void };
 
 export default function App({ loginError }: { loginError?: string }) {
   const [view, setView] = useState<View>({ kind: "loading" });
@@ -187,7 +189,7 @@ export default function App({ loginError }: { loginError?: string }) {
   // Where the folded timer goes: a place in the calendar's toolbar.
   const [timerSlot, setTimerSlot] = useState<HTMLElement | null>(null);
 
-  const notify = useCallback((text: string) => setStatus({ text, kind: "ok" }), []);
+  const notify = useCallback((text: string, undo?: () => void) => setStatus({ text, kind: "ok", undo }), []);
 
   const fail = useCallback((error: unknown) => {
     const failure = error instanceof ApiError ? error : new ApiError(String(error));
@@ -208,10 +210,11 @@ export default function App({ loginError }: { loginError?: string }) {
   // Anything the page writes changes what the schedule above the tables shows.
   const dataChanged = useCallback(() => setScheduleVersion((version) => version + 1), []);
 
-  // A message about something that went right fades; an error stays until the next one.
+  // A message about something that went right fades -- one offering an undo
+  // more slowly, to leave time to reach it; an error stays until the next one.
   useEffect(() => {
     if (status.kind !== "ok" || !status.text) return;
-    const timer = window.setTimeout(() => setStatus({ text: "", kind: "ok" }), 5000);
+    const timer = window.setTimeout(() => setStatus({ text: "", kind: "ok" }), status.undo ? 10000 : 5000);
     return () => window.clearTimeout(timer);
   }, [status]);
 
@@ -436,6 +439,19 @@ export default function App({ loginError }: { loginError?: string }) {
                 </nav>
                 <p id="status" className={`status ${status.kind}`} role="status" aria-live="polite">
                   {status.text}
+                  {status.undo && (
+                    <button
+                      type="button"
+                      className="link status-undo"
+                      onClick={() => {
+                        const undo = status.undo;
+                        setStatus({ text: "", kind: "ok" });
+                        undo?.();
+                      }}
+                    >
+                      Undo
+                    </button>
+                  )}
                 </p>
               </div>
 

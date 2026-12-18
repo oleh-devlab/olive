@@ -315,6 +315,11 @@ main {
   color: var(--danger);
 }
 
+.status-undo {
+  margin-left: 8px;
+  font-weight: 600;
+}
+
 .status.ok:not(:empty)::before {
   content: "✓ ";
   font-weight: 700;
@@ -696,6 +701,17 @@ button.ghost.group-toggle {
   height: 14px;
   color: var(--muted);
   transition: transform 0.12s;
+}
+
+/* What a group holds besides how many, beside its name. */
+.group-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .group-toggle[aria-expanded="true"] .icon {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import {
   groupOf,
   settleGroup,
@@ -43,9 +43,16 @@ export interface TableConfig<T extends Item> {
   grouping?: Grouping<T>;
 }
 
+// Where an item is listed: a group's id, null for none, and what it is called.
+interface Place {
+  group: number | null;
+  name: string;
+}
+
 interface Props<T extends Item> {
   config: TableConfig<T>;
-  notify: (text: string) => void;
+  // Says what was done, with a way to undo it where there is one.
+  notify: (text: string, undo?: () => void) => void;
   fail: (error: unknown) => void;
   actions?: (item: T) => ReactNode;
   // What a group's heading offers besides adding to it, such as renaming it.
@@ -237,18 +244,34 @@ export function Table<T extends Item>({
 
   // Puts an item into another group -- the way saving its row would, with
   // nothing else of it changed: the item as listed saves back as it is.
-  async function move(item: T, group: number | null, name: string) {
+  // `from` is where it was, which the notice offers to put it back in, since
+  // a drop is easily a row off; putting it back offers nothing further.
+  async function move(item: T, to: Place, from: Place | null) {
     if (!grouping || saving !== null) return;
     setSaving(item.id);
     try {
-      await api("PUT", `${endpoint}/${item.id}`, { ...item, [grouping.field]: group });
+      await api("PUT", `${endpoint}/${item.id}`, { ...item, [grouping.field]: to.group });
       await load();
       onChange?.();
-      notify(`${noun} #${item.id} moved to “${name}”.`);
+      if (from) notify(`${noun} #${item.id} moved to “${to.name}”.`, () => void moveBack(item.id, from));
+      else notify(`${noun} #${item.id} is back in “${to.name}”.`);
     } catch (error) {
       fail(error);
     } finally {
       setSaving(null);
+    }
+  }
+
+  // Undoing a move puts back the group and nothing else: whatever else was
+  // changed since stays, so the item is read afresh, not taken from before.
+  async function moveBack(id: number, place: Place) {
+    try {
+      const listed = (await api<Listing>("GET", endpoint))[listKey] as T[];
+      const now = listed.find((candidate) => candidate.id === id);
+      if (!now) throw new ApiError(`${noun} #${id} is no longer there.`);
+      await move(now, place, null);
+    } catch (error) {
+      fail(error);
     }
   }
 
@@ -385,6 +408,10 @@ export function Table<T extends Item>({
     const group = grouping ? groupOf(grouping, item) : null;
     return group !== null && known.has(group) ? group : null;
   };
+  const placeOf = (item: T): Place => {
+    const group = sectionOf(item);
+    return { group, name: groups.find((other) => other.id === group)?.name ?? grouping?.none ?? "" };
+  };
 
   const rows = (list: T[]) =>
     list.map((item) => (editing?.id === item.id ? editorRow(editing.draft, item.id) : viewRow(item)));
@@ -404,6 +431,7 @@ export function Table<T extends Item>({
             {name}
             <span className="count">{list.length}</span>
           </button>
+          {list.length > 0 && grouping?.summary && <span className="group-summary">{grouping.summary(list)}</span>}
         </th>
         <td className="actions">
           {group && !atLimit && (
@@ -459,7 +487,7 @@ export function Table<T extends Item>({
                   event.preventDefault();
                   const item = dragged;
                   endDrag();
-                  void move(item, section.id, section.name);
+                  void move(item, { group: section.id, name: section.name }, placeOf(item));
                 }
               : undefined
           }
