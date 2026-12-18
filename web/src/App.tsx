@@ -287,18 +287,24 @@ export default function App({ loginError }: { loginError?: string }) {
   // new row as it is.
   const reloadTasksKeepingNewRow = () => setTasksReload((reload) => ({ version: reload.version + 1, renew: false }));
 
-  async function nameFolder(folder: Folder | null, name: string) {
+  // Null once saved; else why the server refused the name, which the dialog
+  // says over the name as typed. It also stores the name cleaned, so what it
+  // answers with is what the page calls the folder.
+  async function nameFolder(folder: Folder | null, name: string): Promise<string | null> {
     try {
       if (folder) {
-        await api("PUT", `/api/folders/${folder.id}`, { name });
-        notify(`Folder “${folder.name}” renamed to “${name}”.`);
+        const renamed = await api<Folder>("PUT", `/api/folders/${folder.id}`, { name });
+        notify(`Folder “${folder.name}” renamed to “${renamed.name}”.`);
       } else {
-        await api("POST", "/api/folders", { name });
-        notify(`Folder “${name}” created.`);
+        const created = await api<Folder>("POST", "/api/folders", { name });
+        notify(`Folder “${created.name}” created.`);
       }
       reloadTasksKeepingNewRow();
+      return null;
     } catch (error) {
+      if (error instanceof ApiError && error.status !== 401 && error.status !== 403) return error.message;
       fail(error);
+      return null;
     }
   }
 
@@ -448,7 +454,7 @@ export default function App({ loginError }: { loginError?: string }) {
                         ? `You have reached the limit of ${folderLimits.max_items} folders.`
                         : undefined
                     }
-                    onClick={() => setNaming({ folder: null, name: "" })}
+                    onClick={() => setNaming({ folder: null })}
                   >
                     <Plus />
                     New folder
@@ -468,12 +474,12 @@ export default function App({ loginError }: { loginError?: string }) {
                     <>
                       <Button
                         icon={<Pencil />}
-                        title="Rename the folder"
-                        onClick={() => setNaming({ folder, name: folder.name })}
+                        title={`Rename “${folder.name}”`}
+                        onClick={() => setNaming({ folder })}
                       />
                       <Button
                         icon={<Close />}
-                        title="Delete the folder"
+                        title={`Delete “${folder.name}”`}
                         className="danger"
                         onClick={() => void deleteFolder(folder, inside.length)}
                       />
@@ -539,10 +545,8 @@ export default function App({ loginError }: { loginError?: string }) {
       <FolderDialog
         naming={naming}
         maxLength={folderLimits.name_length}
-        onDone={(name) => {
-          if (naming && name !== null) void nameFolder(naming.folder, name);
-          setNaming(null);
-        }}
+        save={(name) => nameFolder(naming?.folder ?? null, name)}
+        onClose={() => setNaming(null)}
       />
       <SkipDialog
         routine={skipping}

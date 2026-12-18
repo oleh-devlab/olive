@@ -32,6 +32,13 @@ class Task(BaseTask):
 SOLVER_TASK_FIELDS = tuple(f.name for f in dataclasses.fields(BaseTask) if f.init)
 
 
+def clean_text(text: str | None) -> str:
+    """A name or a description as it is stored: on one line, without the blanks around it."""
+    if not text:
+        return ""
+    return text.replace("\t", " ").replace("\n", " ").strip()
+
+
 @dataclass
 class Folder:
     """A named group of tasks, for the person keeping them: the solver never sees one."""

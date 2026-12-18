@@ -857,13 +857,18 @@ class TestFolders(SignedInTestCase):
     async def test_renaming_and_removing_a_folder(self):
         work = await self.add_folder()
         created = await (await self.client.post("/api/tasks", json=row(folder_id=work["id"]))).json()
-        self.redrawn.clear()
 
-        response = await self.client.put(f"/api/folders/{work['id']}", json={"name": "Job"})
+        # Answered with the name as it is stored, which the provider cleans.
+        response = await self.client.put(f"/api/folders/{work['id']}", json={"name": " Job\n"})
         self.assertEqual(await response.json(), {"id": work["id"], "name": "Job"})
 
         self.assertEqual((await self.client.delete(f"/api/folders/{work['id']}")).status, 204)
         self.assertEqual(await self.folders(), [])
+        self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
+
+        # A page still offering the folder cannot put a task back into it.
+        response = await self.client.put(f"/api/tasks/{created['id']}", json=row(folder_id=work["id"]))
+        self.assertEqual(response.status, 400)
         self.assertIsNone(self.provider.get_task(USER, created["id"]).folder_id)
 
         self.assertEqual((await self.client.put(f"/api/folders/{work['id']}", json={"name": "X"})).status, 404)

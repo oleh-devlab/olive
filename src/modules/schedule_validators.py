@@ -12,6 +12,7 @@ from modules.schedule_models import (
     Routine,
     Task,
     TimeBlock,
+    clean_text,
 )
 from modules.schedule_provider import ScheduleProvider
 
@@ -26,12 +27,6 @@ def validate_weekdays(weekdays: list[int] | None, what: str) -> list[int]:
             raise ScheduleValidationError("Weekdays must be integers from 0 (Monday) to 6 (Sunday).")
 
     return weekdays
-
-
-def clean_text(text: str | None) -> str:
-    if not text:
-        return ""
-    return text.replace("\t", " ").replace("\n", " ").strip()
 
 
 def parse_date(date_str: str | None) -> datetime.date | None:

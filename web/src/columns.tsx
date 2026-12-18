@@ -92,6 +92,15 @@ export function groupOf<T>(grouping: Grouping<T>, item: T): number | null {
   return (item[grouping.field] as number | null | undefined) ?? null;
 }
 
+// A draft's group as far as the listing knows it: one it does not hold --
+// deleted meanwhile -- is no group, which is how the row shows it, and what
+// saving it would be refused for otherwise.
+export function settleGroup<T>(grouping: Grouping<T>, draft: Draft, groups: Item[]): Draft {
+  const kept = draft[grouping.field];
+  if (kept === "" || (typeof kept === "string" && groups.some((group) => String(group.id) === kept))) return draft;
+  return { ...draft, [grouping.field]: "" };
+}
+
 // A column with the group an item is in picked beside it while the row is
 // edited -- the name's, which has the room. Shown, the group is the heading
 // the row sits under, so the cell says nothing more of it.
@@ -101,7 +110,11 @@ export function withGroupPicker<T extends Item>(column: Column<T>, grouping: Gro
     ...column,
     init: (item, context) => {
       const group = item ? groupOf(grouping, item) : null;
-      return { ...column.init(item, context), [field]: group === null ? "" : String(group) };
+      return settleGroup(
+        grouping,
+        { ...column.init(item, context), [field]: group === null ? "" : String(group) },
+        context.groups,
+      );
     },
     edit: (draft, set, context, autoFocus) =>
       context.groups.length ? (

@@ -295,15 +295,7 @@ main {
 }
 
 .hint-row button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   flex-shrink: 0;
-}
-
-.hint-row .icon {
-  width: 14px;
-  height: 14px;
 }
 
 .error {
@@ -669,22 +661,33 @@ tr.saving {
   opacity: 0.6;
 }
 
-/* A group's heading, such as a folder's: the row that folds it away. */
+/* A group's heading, such as a folder's: the row that folds it away. Its
+   first cell is a header for the rows under it, not a column's heading. */
 tbody tr.group-head,
 tbody tr.group-head:hover {
   background: var(--surface-2);
 }
 
+tr.group-head th {
+  padding-block: 3px;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  color: inherit;
+  background: none;
+}
+
 .group-toggle {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   margin-left: -4px;
   padding: 1px 4px;
   font-weight: 650;
 }
 
-button.group-toggle {
+/* Framed only when pointed at, as a ghost button is, but what it says is a
+   heading, so in the text's colour rather than a ghost's muted one. */
+button.ghost.group-toggle {
   color: var(--text);
 }
 
@@ -883,8 +886,10 @@ select {
   gap: 4px;
 }
 
+/* It gives way before the name does: always there in the new row once
+   there is a group, it would otherwise widen the name's column on a phone. */
 .in-group {
-  flex-shrink: 0;
+  min-width: 72px;
   max-width: 140px;
 }
 
@@ -987,6 +992,17 @@ dialog input {
 
 #folder-name {
   width: 100%;
+}
+
+/* Why the server refused a folder's name, under the name as typed. */
+.dialog-refused {
+  margin: 6px 0 0;
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.dialog-refused:empty {
+  display: none;
 }
 
 .dialog-actions {

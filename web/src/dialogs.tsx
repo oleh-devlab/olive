@@ -1,10 +1,14 @@
-import { useEffect, useRef } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { localToday, storedDate } from "./dates";
 import type { Folder, Routine, Task } from "./types";
 
 // Each dialog opens when it is given an item and reports back once, when it
 // closes: with what was entered, or null when it was cancelled.
+//
+// Cancel is an ordinary button, not a submit one: Enter in a field submits
+// through the form's first submit button, and with Cancel first that was a
+// click on Cancel -- what was typed went nowhere, and nothing said so.
 
 export function SpendDialog({ task, onDone }: { task: Task | null; onDone: (minutes: number | null) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -33,7 +37,7 @@ export function SpendDialog({ task, onDone }: { task: Task | null; onDone: (minu
         </p>
         <input id="spend-minutes" ref={minutes} type="number" min={1} step={1} inputMode="numeric" required />
         <div className="dialog-actions">
-          <button type="submit" value="cancel" formNoValidate>
+          <button type="button" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
           <button type="submit" value="ok" className="primary">
@@ -45,47 +49,74 @@ export function SpendDialog({ task, onDone }: { task: Task | null; onDone: (minu
   );
 }
 
-// A folder to name: a new one, with no id yet, or one being renamed.
-export type Naming = { folder: Folder | null; name: string };
+// A folder to name: a new one, or one being renamed.
+export type Naming = { folder: Folder | null };
 
 export function FolderDialog({
   naming,
   maxLength,
-  onDone,
+  save,
+  onClose,
 }: {
   naming: Naming | null;
   // What the server takes, as the task listing says.
   maxLength?: number;
-  onDone: (name: string | null) => void;
+  // Null once the name is saved; else what it was refused for. The server
+  // is what knows a name is taken, so the dialog stays open over the name as
+  // typed and says why, rather than closing first and losing it.
+  save: (name: string) => Promise<string | null>;
+  onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const name = useRef<HTMLInputElement>(null);
+  const [refused, setRefused] = useState("");
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!naming || !dialog.current || !name.current) return;
-    name.current.value = naming.name;
-    dialog.current.returnValue = "";
+    name.current.value = naming.folder?.name ?? "";
     dialog.current.showModal();
     name.current.select();
   }, [naming]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    const why = await save(name.current?.value ?? "");
+    setSaving(false);
+    if (why === null) dialog.current?.close();
+    else setRefused(why);
+  }
 
   return (
     <dialog
       id="folder-dialog"
       ref={dialog}
+      aria-describedby="folder-refused"
       onClose={() => {
-        const value = name.current?.value.trim() ?? "";
-        onDone(dialog.current?.returnValue === "ok" && value ? value : null);
+        setRefused("");
+        onClose();
       }}
     >
-      <form method="dialog">
+      <form onSubmit={(event) => void submit(event)}>
         <p>{naming?.folder ? `Rename the folder “${naming.folder.name}” to:` : "Name the new folder:"}</p>
-        <input id="folder-name" ref={name} type="text" maxLength={maxLength} required />
+        <input
+          id="folder-name"
+          ref={name}
+          type="text"
+          maxLength={maxLength}
+          required
+          aria-invalid={refused ? true : undefined}
+          onInput={() => setRefused("")}
+        />
+        <p id="folder-refused" className="dialog-refused error" role="alert">
+          {refused}
+        </p>
         <div className="dialog-actions">
-          <button type="submit" value="cancel" formNoValidate>
+          <button type="button" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
-          <button type="submit" value="ok" className="primary">
+          <button type="submit" className="primary" disabled={saving}>
             {naming?.folder ? "Rename" : "Create"}
           </button>
         </div>
@@ -121,7 +152,7 @@ export function SkipDialog({ routine, onDone }: { routine: Routine | null; onDon
         </p>
         <input id="skip-until" ref={until} type="date" required />
         <div className="dialog-actions">
-          <button type="submit" value="cancel" formNoValidate>
+          <button type="button" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
           <button type="submit" value="ok" className="primary">

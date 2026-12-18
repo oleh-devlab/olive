@@ -19,6 +19,7 @@ from modules.schedule_models import (
     Task,
     TimeBlock,
     block_repeat,
+    clean_text,
 )
 
 # How many times each user's schedule data has been written since the bot
@@ -427,7 +428,10 @@ class ScheduleProvider:
     @staticmethod
     def _check_folder(data: dict, folder_id: int | None):
         """A task is in no folder or in one that exists -- whoever puts it there."""
-        if folder_id is not None and not any(f.get("id") == folder_id for f in data.get("folders", [])):
+        if folder_id is None:
+            return
+        # `True == 1 == 1.0`: either would pass for folder 1, and be stored as it came.
+        if type(folder_id) is not int or not any(f.get("id") == folder_id for f in data.get("folders", [])):
             raise ScheduleValidationError(f"Folder {folder_id} does not exist.")
 
     def add_task(self, user_id: int, task: Task) -> int:
@@ -545,16 +549,24 @@ class ScheduleProvider:
         return True
 
     @staticmethod
-    def _check_folder_name(data: dict, folder: Folder):
-        """Every rule a folder's name keeps, here so that every way of naming one keeps them."""
-        if not folder.name.strip():
+    def _folder_name(data: dict, name: object, folder_id: int | None) -> str:
+        """
+        A folder's name as it is stored, refused if it breaks a rule -- every
+        rule a name keeps is here, so that every way of naming a folder keeps
+        them. It is cleaned before it is compared: " work " beside "Work"
+        would be two folders no one could tell apart where a task picks one.
+        """
+        if not isinstance(name, str):
+            raise ScheduleValidationError("Folder name must be text.")
+        name = clean_text(name)
+        if not name:
             raise ScheduleValidationError("Folder name cannot be empty.")
-        if len(folder.name) > MAX_FOLDER_NAME_LENGTH:
+        if len(name) > MAX_FOLDER_NAME_LENGTH:
             raise ScheduleValidationError(f"Folder name is limited to {MAX_FOLDER_NAME_LENGTH} characters.")
-        # Two folders by one name could not be told apart where a task picks one.
         for other in data.get("folders", []):
-            if other.get("id") != folder.id and other.get("name", "").casefold() == folder.name.casefold():
-                raise ScheduleValidationError(f"There is already a folder named “{folder.name}”.")
+            if other.get("id") != folder_id and other.get("name", "").casefold() == name.casefold():
+                raise ScheduleValidationError(f"There is already a folder named “{name}”.")
+        return name
 
     def add_folder(self, user_id: int, folder: Folder) -> int:
         data = self._load_data(user_id)
@@ -564,8 +576,12 @@ class ScheduleProvider:
         if len(folders) >= max_folders:
             raise ScheduleLimitError(f"You have reached the maximum limit of {max_folders} folders.")
 
-        folder.id = max((f.get("id", 0) for f in folders), default=0) + 1
-        self._check_folder_name(data, folder)
+        folder.name = self._folder_name(data, folder.name, None)
+        # An id is never given out twice, not even once its folder is gone: a
+        # page, a half-typed row or a second tab still holding it would find
+        # it naming some other folder, and file a task there without a word.
+        folder.id = max([data.get("last_folder_id", 0), *(f.get("id", 0) for f in folders)]) + 1
+        data["last_folder_id"] = folder.id
         folders.append(folder_to_dict(folder))
         self._save_data(user_id, data)
         return folder.id
@@ -585,11 +601,8 @@ class ScheduleProvider:
         if not folder:
             return False
 
-        if "name" in kwargs:
-            folder.name = kwargs["name"]
-
         data = self._load_data(user_id)
-        self._check_folder_name(data, folder)
+        folder.name = self._folder_name(data, kwargs.get("name", folder.name), folder.id)
         for i, f in enumerate(data["folders"]):
             if f.get("id") == folder_id:
                 data["folders"][i] = folder_to_dict(folder)

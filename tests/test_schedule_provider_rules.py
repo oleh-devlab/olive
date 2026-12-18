@@ -275,6 +275,15 @@ class TestFolders(ProviderTestCase):
             self.provider.edit_task(USER, task_id, folder_id=7)
         self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
 
+    def test_only_a_whole_number_names_a_folder(self):
+        # `True == 1 == 1.0` in Python; neither may pass for folder 1.
+        self.assertEqual(self.folder(), 1)
+        task_id = self.provider.add_task(USER, task())
+        for folder_id in (True, 1.0, "1"):
+            with self.subTest(folder_id=folder_id), self.assertRaises(ScheduleValidationError):
+                self.provider.edit_task(USER, task_id, folder_id=folder_id)
+        self.assertIsNone(self.provider.get_task(USER, task_id).folder_id)
+
     def test_a_completed_task_keeps_its_folder(self):
         work = self.folder()
         task_id = self.filed(work, minutes=30)
@@ -311,17 +320,46 @@ class TestFolders(ProviderTestCase):
         self.provider.edit_folder(USER, home, name="HOME")
         self.assertEqual([f.name for f in self.provider.list_folders(USER)], ["Work", "HOME"])
 
+    def test_a_name_is_stored_and_compared_clean(self):
+        # " work " beside "Work" would read as the same folder twice.
+        work = Folder(name="  Deep\twork \n")
+        self.provider.add_folder(USER, work)
+        self.assertEqual(work.name, "Deep work")
+        self.assertEqual(self.provider.get_folder(USER, work.id).name, "Deep work")
+
+        with self.assertRaises(ScheduleValidationError):
+            self.folder(" deep work ")
+        home = self.folder("Home")
+        self.provider.edit_folder(USER, home, name=" Home\n")
+        self.assertEqual(self.provider.get_folder(USER, home).name, "Home")
+
     def test_a_folder_needs_a_name_and_not_too_long_a_one(self):
         # Held by the provider, so a command naming folders one day keeps it too.
-        for name in ("  ", "x" * (schedule_provider.MAX_FOLDER_NAME_LENGTH + 1)):
-            with self.subTest(name=name[:5]), self.assertRaises(ScheduleValidationError):
+        for name in ("  ", "\n\t", None, 5, "x" * (schedule_provider.MAX_FOLDER_NAME_LENGTH + 1)):
+            with self.subTest(name=str(name)[:5]), self.assertRaises(ScheduleValidationError):
                 self.folder(name)
         self.assertEqual(self.provider.list_folders(USER), [])
+        # What counts is the name as stored: blanks around it are not part of it.
+        padded = " " + "x" * schedule_provider.MAX_FOLDER_NAME_LENGTH + " "
+        self.assertEqual(self.provider.get_folder(USER, self.folder(padded)).name, padded.strip())
 
         work = self.folder("Work")
         with self.assertRaises(ScheduleValidationError):
             self.provider.edit_folder(USER, work, name="")
         self.assertEqual(self.provider.get_folder(USER, work).name, "Work")
+
+    def test_a_folder_id_is_never_given_out_twice(self):
+        # A page or a second tab still holding the id of a deleted folder
+        # must not find it naming a new one.
+        self.folder("Work")
+        home = self.folder("Home")
+        self.provider.remove_folder(USER, home)
+        self.assertNotEqual(self.folder("Garden"), home)
+
+        refused = Folder(name="Garden")
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.add_folder(USER, refused)
+        self.assertIsNone(refused.id)
 
     def test_the_folder_limit_holds(self):
         self.limit(1, "folders")

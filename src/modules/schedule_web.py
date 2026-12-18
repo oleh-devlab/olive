@@ -3,7 +3,8 @@
 A second front door to the same data, not a copy of it: every write goes
 through `ScheduleProvider` into the file `/task`, `/routine`, `/timeblock` and
 the agent use, and every row through the validator they use, so none of them
-can disagree about what an item is or drift apart. The server runs on the bot's
+can disagree about what an item is or drift apart. A folder has no command and
+so no validator: what its name may be is the provider's alone to say. The server runs on the bot's
 own event loop (see `cogs/schedule/web.py`), which is what makes that safe -- a
 provider call is a synchronous read-modify-write, and nothing else runs while
 it does.
@@ -34,7 +35,7 @@ from aiohttp import web
 from core.web_auth import DiscordOAuth, OAuthError, SessionSigner, new_state
 from modules.schedule_engine import get_solved_schedule
 from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleLimitError, ScheduleValidationError
-from modules.schedule_models import Folder, Routine, SolvedSchedule, Task, TimeBlock
+from modules.schedule_models import Folder, Routine, SolvedSchedule, Task, TimeBlock, clean_text
 from modules.schedule_provider import (
     MAX_FOLDER_NAME_LENGTH,
     ScheduleProvider,
@@ -48,7 +49,6 @@ from modules.schedule_provider import (
     timeblock_to_dict,
 )
 from modules.schedule_validators import (
-    clean_text,
     parse_depends_on,
     validate_routine_creation_data,
     validate_skip_routine_data,
@@ -249,7 +249,7 @@ def routine_from_json(row: object, user_id: int, item_id: int | None = None) -> 
 
 def folder_from_json(row: object, user_id: int, item_id: int | None = None) -> Folder:
     """One folder row: a name, and nothing else. What a name may be is the provider's to say."""
-    return Folder(name=clean_text(_text(_object(row), "name")))
+    return Folder(name=_object(row).get("name"))
 
 
 def timeblock_from_json(row: object, user_id: int, item_id: int | None = None) -> TimeBlock:

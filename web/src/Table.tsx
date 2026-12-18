@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { api } from "./api";
-import { groupOf, type Column, type Context, type Draft, type Grouping, type Row, type Shown } from "./columns";
+import {
+  groupOf,
+  settleGroup,
+  type Column,
+  type Context,
+  type Draft,
+  type Grouping,
+  type Row,
+  type Shown,
+} from "./columns";
 import { Check, ChevronRight, Close, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
@@ -84,7 +93,9 @@ export function Table<T extends Item>({
   const [limits, setLimits] = useState<Limits>({});
   const [defaults, setDefaults] = useState<Defaults>({});
   const [loaded, setLoaded] = useState(false);
-  const [editing, setEditing] = useState<{ id: number; draft: Draft } | null>(null);
+  // The row being edited: what is typed into it, over the item as it was
+  // when editing began.
+  const [editing, setEditing] = useState<{ id: number; base: T; draft: Draft } | null>(null);
   // Kept apart from the rest so that what is being typed into it survives
   // another row being edited or a reload -- but not a change in how many
   // items there are, which may bring the limit up in its place.
@@ -92,9 +103,7 @@ export function Table<T extends Item>({
   // How many items this page has added: each one brings up a fresh new row,
   // focused for the next.
   const [added, setAdded] = useState(0);
-  // How many times a group's + has asked for the new row: each one brings it
-  // up focused, in that group.
-  const [summoned, setSummoned] = useState(0);
+  const newRow = useRef<HTMLTableRowElement>(null);
   const [saving, setSaving] = useState<number | "new" | null>(null);
 
   const context: Context = { items, limits, defaults, groups };
@@ -114,22 +123,26 @@ export function Table<T extends Item>({
       setLimits(ctx.limits);
       setDefaults(ctx.defaults);
       setLoaded(true);
-      // A row being edited starts again from what the server now holds: what
-      // was typed into it may no longer fit, such as a dependency on an item
-      // just deleted.
+      // A row being edited keeps what was typed into it while its item is
+      // what it was when editing began -- another row saved or a folder
+      // renamed is no reason to lose it -- and starts again from what the
+      // server holds once the item changed under it, which what was typed may
+      // no longer fit.
       setEditing((current) => {
         const item = current && list.find((candidate) => candidate.id === current.id);
-        return item ? { id: item.id, draft: initDraft(item, ctx) } : null;
+        if (!item) return null;
+        if (JSON.stringify(item) !== JSON.stringify(current.base)) {
+          return { id: item.id, base: item, draft: initDraft(item, ctx) };
+        }
+        return grouping ? { ...current, draft: settleGroup(grouping, current.draft, listed) } : current;
       });
       setNewDraft((current) => {
         const draft = current && !renew ? current : initDraft(null, ctx);
         if (!grouping) return draft;
         // The new row stays in the group it was adding to, started afresh or
         // not, so several items go into one without picking it each time --
-        // while that group is there: one deleted meanwhile would be refused.
-        const kept = current?.[grouping.field];
-        const there = typeof kept === "string" && listed.some((group) => String(group.id) === kept);
-        return { ...draft, [grouping.field]: there ? kept : "" };
+        // while that group is there.
+        return settleGroup(grouping, { ...draft, [grouping.field]: current?.[grouping.field] ?? "" }, listed);
       });
       setFolded((current) => new Set([...current].filter((id) => id === null || listed.some((group) => group.id === id))));
       onLoaded?.(data);
@@ -170,6 +183,8 @@ export function Table<T extends Item>({
     try {
       if (id === null) {
         const created = await api<T>("POST", endpoint, row);
+        // Into a group folded away, it would be added and nowhere to be seen.
+        if (grouping) unfold(groupOf(grouping, created));
         await load(true);
         setAdded((count) => count + 1);
         onChange?.();
@@ -201,10 +216,13 @@ export function Table<T extends Item>({
     }
   }
 
+  // A group's +: the new row, below the table, set to that group and
+  // focused -- as it is, keeping whatever is typed into it already.
   function addTo(group: Item) {
     if (!grouping) return;
     setNewDraft((current) => ({ ...(current ?? initDraft(null, context)), [grouping.field]: String(group.id) }));
-    setSummoned((count) => count + 1);
+    unfold(group.id);
+    newRow.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
   }
 
   function toggle(id: number | null) {
@@ -215,8 +233,12 @@ export function Table<T extends Item>({
     });
   }
 
+  function unfold(id: number | null) {
+    setFolded((current) => (current.has(id) ? new Set([...current].filter((other) => other !== id)) : current));
+  }
+
   function startEdit(item: T) {
-    setEditing({ id: item.id, draft: initDraft(item, context) });
+    setEditing({ id: item.id, base: item, draft: initDraft(item, context) });
   }
 
   function viewRow(item: T) {
@@ -254,14 +276,15 @@ export function Table<T extends Item>({
   // not when the page first loads.
   function editorRow(draft: Draft, id: number | null) {
     const isNew = id === null;
-    const focusFirst = !isNew || added > 0 || summoned > 0;
+    const focusFirst = !isNew || added > 0;
     const set = isNew
       ? (patch: Draft) => setNewDraft((current) => ({ ...current, ...patch }))
       : (patch: Draft) => setEditing((current) => current && { ...current, draft: { ...current.draft, ...patch } });
 
     return (
       <tr
-        key={isNew ? `new-${added}-${summoned}` : `edit-${id}`}
+        key={isNew ? `new-${added}` : `edit-${id}`}
+        ref={isNew ? newRow : undefined}
         className={classes(isNew ? "new" : "editing", saving === (id ?? "new") && "saving")}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.target as HTMLElement).tagName === "INPUT") {
@@ -308,18 +331,22 @@ export function Table<T extends Item>({
   const rows = (list: T[]) =>
     list.map((item) => (editing?.id === item.id ? editorRow(editing.draft, item.id) : viewRow(item)));
 
+  // What a group folded away still shows: the row being edited in it, if
+  // any, which folding it is no reason to hide or to drop.
+  const stillShown = (list: T[]) => list.filter((item) => item.id === editing?.id);
+
   // A group's heading: it folds the group away, and says how many it holds.
   function groupHead(id: number | null, name: string, list: T[], group: Item | null) {
     const open = !folded.has(id);
     return (
       <tr className="group-head">
-        <td colSpan={columns.length + 1}>
+        <th scope="rowgroup" colSpan={columns.length + 1}>
           <button type="button" className="ghost group-toggle" aria-expanded={open} onClick={() => toggle(id)}>
             <ChevronRight />
-            <span className="group-name">{name}</span>
+            {name}
             <span className="count">{list.length}</span>
           </button>
-        </td>
+        </th>
         <td className="actions">
           {group && !atLimit && (
             <Button icon={<Plus />} title={`Add a ${noun.toLowerCase()} to “${group.name}”`} onClick={() => addTo(group)} />
@@ -348,19 +375,20 @@ export function Table<T extends Item>({
     if (loose.length) sections.push({ id: null, name: grouping.none, group: null, list: loose });
 
     return sections.map((section) => (
-      <tbody key={section.id ?? "none"} className="group">
+      <tbody key={section.id ?? "none"}>
         {groupHead(section.id, section.name, section.list, section.group)}
-        {!folded.has(section.id) &&
-          (section.list.length ? (
-            rows(section.list)
-          ) : (
-            <tr className="group-empty">
-              <td />
-              <td className="muted" colSpan={columns.length + 1}>
-                Nothing here yet: + adds one.
-              </td>
-            </tr>
-          ))}
+        {folded.has(section.id) ? (
+          rows(stillShown(section.list))
+        ) : section.list.length ? (
+          rows(section.list)
+        ) : (
+          <tr className="group-empty">
+            <td />
+            <td className="muted" colSpan={columns.length + 1}>
+              {atLimit ? "Nothing here yet." : "Nothing here yet: + adds one."}
+            </td>
+          </tr>
+        )}
       </tbody>
     ));
   }
