@@ -35,14 +35,14 @@ The last four rows are the ones worth remembering: the three `__file__`-anchored
 python -m unittest discover                 # from repo root; CI runs exactly this
 python -m unittest tests.test_inflation_report                       # one module
 python -m unittest tests.test_migrations.TestMigrations.test_name    # one test
-ruff check .                                # CI pins ruff==0.16.2
+ruff check .                                # CI pins ruff==0.17.8
 black .                                     # line-length 120, auto-applied by CI
 cd web && npm ci && npm run lint && npm run build   # the web editor's page
 ```
 
 Both submodule directories are excluded from ruff and black — never reformat or lint-fix inside them.
 
-The workflows do not cover the same branches: `unittest.yml` runs on every branch and PR (Python 3.14, `pip install -r requirements.txt`, submodules checked out), while `code_check.yml` (ruff, 3.12) and `black-formatter.yml` (opens an auto-format PR) only fire on `main` and `mk*`. So a feature branch gets tests but no lint feedback until it targets one of those — run `ruff check .` locally. `web.yml` runs on every branch too, but only when `web/`, the build script or itself changed: ESLint, `tsc` and the Vite build, then `scripts/build-web.sh` with npm, docker and podman in turn, failing if the three pages differ by a byte or leave a file owned by anyone but the runner.
+The workflows do not cover the same branches: `unittest.yml` runs on every branch and PR (Python 3.14, `pip install -r requirements.txt`, submodules checked out), while `code_check.yml` (ruff, 3.14) and `black-formatter.yml` (opens an auto-format PR) only fire on `main` and `mk*`. So a feature branch gets tests but no lint feedback until it targets one of those — run `ruff check .` locally. `web.yml` runs on every branch too, but only when `web/`, the build script or itself changed: ESLint, `tsc` and the Vite build, then `scripts/build-web.sh` with npm, docker and podman in turn, failing if the three pages differ by a byte or leave a file owned by anyone but the runner.
 
 Tests insert `src/` into `sys.path` themselves and stub `settings`, so they run without a config. What they do need is uneven — a module either imports cleanly on a bare checkout or fails at import time, so half the suite is unrunnable until the submodules are initialized:
 
