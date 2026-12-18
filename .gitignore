@@ -34,3 +34,5 @@ probes/
 src/static/schedule/
 web/node_modules/
 web/.npm/
+web/test-results/
+web/playwright-report/
