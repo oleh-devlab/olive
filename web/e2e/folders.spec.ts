@@ -9,6 +9,7 @@ import {
   daysAhead,
   expect,
   heading,
+  hold,
   newFolder,
   open,
   row,
@@ -83,11 +84,7 @@ test("a moved row goes at once, and back if the server refuses", async ({ page, 
   await addTask(page, "Gamma", 30, "Work");
   await addTask(page, "Beta", 30);
 
-  let release = () => {};
-  await page.route("**/api/tasks/*/folder", async (route) => {
-    await new Promise<void>((resolve) => (release = resolve));
-    await route.continue();
-  });
+  const release = await hold(page, "**/api/tasks/*/folder");
   await handle(page, "Gamma").dragTo(heading(page, "Home"));
   expect(await sectionOf(page, "Gamma")).toBe("Home");
   await expect(row(page, "Gamma")).toHaveClass(/saving/);
@@ -140,11 +137,7 @@ test("the folder dialog stays while the server has the name, and says why it was
   await open(page);
   await newFolder(page, "Work");
 
-  let release = () => {};
-  await page.route("**/api/folders", async (route) => {
-    await new Promise<void>((resolve) => (release = resolve));
-    await route.continue();
-  });
+  const release = await hold(page, "**/api/folders");
   await page.getByRole("button", { name: "New folder" }).click();
   await page.locator("#folder-name").fill("Work");
   await page.locator("#folder-name").press("Enter");

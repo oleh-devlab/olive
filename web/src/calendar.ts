@@ -77,11 +77,13 @@ export function segmentsByDay(entries: ScheduleEntry[]): Map<string, Segment[]> 
 
   for (const entry of entries) {
     const firstDay = dayOf(entry.start);
-    const lastDay = dayOf(entry.end);
+    // An entry ending exactly at midnight ends with the day before: it has
+    // nothing on the day after, and is not drawn as going on into it.
+    const atMidnight = minuteOf(entry.end) === 0 && dayOf(entry.end) > firstDay;
+    const lastDay = atMidnight ? addDays(dayOf(entry.end), -1) : dayOf(entry.end);
     for (let day = firstDay; day <= lastDay; day = addDays(day, 1)) {
       const from = day === firstDay ? minuteOf(entry.start) : 0;
-      const to = day === lastDay ? minuteOf(entry.end) : DAY_MINUTES;
-      // An entry ending exactly at midnight has nothing on the day after.
+      const to = day === lastDay && !atMidnight ? minuteOf(entry.end) : DAY_MINUTES;
       if (to <= from) continue;
 
       const segment = { entry, from, to, continued: day !== firstDay, continues: day !== lastDay, lane: 0, lanes: 1 };

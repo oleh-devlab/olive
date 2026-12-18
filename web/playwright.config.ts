@@ -18,7 +18,8 @@ export default defineConfig({
     // The page reads every time as the bot's wall clock, which is Kyiv's.
     timezoneId: "Europe/Kyiv",
     locale: "en-GB",
-    trace: "off",
+    // Kept for a failed test only (test-results/), to open with `npx playwright show-trace`.
+    trace: "retain-on-failure",
   },
   webServer: {
     command: `${python} e2e/server.py ../src/static/schedule ${port}`,
@@ -26,5 +27,8 @@ export default defineConfig({
     reuseExistingServer: false,
     stdout: "pipe",
     timeout: 30_000,
+    // Without it Playwright kills the server outright, and the temporary data
+    // directory it serves from is left behind on every run.
+    gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
   },
 });

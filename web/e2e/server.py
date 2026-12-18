@@ -37,9 +37,14 @@ def main(static_dir: Path, port: int):
     if not (static_dir / "index.html").is_file():
         sys.exit(f"No page in {static_dir}: build it first (npm run build).")
 
+    # Everything the provider keeps goes into the temporary directory: the
+    # users' schedules, and the channel registry, whose path was fixed when the
+    # provider was imported. Importing it makes the repo's (gitignored) data/
+    # if there is none; nothing here reads or writes anything in it.
     with (
         tempfile.TemporaryDirectory(prefix="olive-page-tests-") as data_dir,
         mock.patch.object(schedule_provider, "get_data_dir", return_value=Path(data_dir)),
+        mock.patch.object(schedule_provider.channels_registry, "path", Path(data_dir) / "schedule_channels.json"),
     ):
         serve(static_dir, port, Path(data_dir))
 
@@ -80,7 +85,7 @@ def serve(static_dir: Path, port: int, data_dir: Path):
     app.add_routes([web.get("/__test__/user", new_user), web.get("/__test__/ready", ready)])
 
     print(f"Page tests' server on {base_url}, data in {data_dir}", flush=True)
-    # Returns on SIGINT and SIGTERM, which is how Playwright stops it; the data goes with it.
+    # Returns on SIGINT and SIGTERM -- Playwright sends SIGTERM (gracefulShutdown) -- and the data goes with it.
     web.run_app(app, host="127.0.0.1", port=port, print=None)
 
 

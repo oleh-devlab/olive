@@ -77,10 +77,22 @@ describe("segmentsByDay", () => {
     expect(days.get("2026-12-20")).toMatchObject([{ from: 0, to: at("07:00"), continued: true, continues: false }]);
   });
 
-  test("an entry ending at midnight has nothing on the day after", () => {
+  test("an entry ending at midnight has nothing on the day after, and is not drawn as going on", () => {
     const days = segmentsByDay([entry("2026-12-18T22:00", "2026-12-19T00:00")]);
     expect([...days.keys()]).toEqual(["2026-12-18"]);
-    expect(days.get("2026-12-18")?.[0].continues).toBe(true);
+    expect(days.get("2026-12-18")).toMatchObject([{ from: at("22:00"), to: 24 * 60, continues: false }]);
+  });
+
+  test("one running over a whole day to midnight ends with that day", () => {
+    const days = segmentsByDay([entry("2026-12-18T23:00", "2026-12-20T00:00", "time_block")]);
+    expect([...days.keys()]).toEqual(["2026-12-18", "2026-12-19"]);
+    expect(days.get("2026-12-19")).toMatchObject([{ from: 0, to: 24 * 60, continued: true, continues: false }]);
+  });
+
+  test("one beginning and ending at midnight is one whole day", () => {
+    const days = segmentsByDay([entry("2026-12-18T00:00", "2026-12-19T00:00", "time_block")]);
+    expect([...days.keys()]).toEqual(["2026-12-18"]);
+    expect(days.get("2026-12-18")).toMatchObject([{ from: 0, to: 24 * 60, continued: false, continues: false }]);
   });
 
   test("what overlaps shares the width, as many lanes as the run of overlaps needs", () => {
@@ -101,6 +113,27 @@ describe("segmentsByDay", () => {
       "2026-12-18",
     );
     expect(segments.map((segment) => segment.lanes)).toEqual([1, 1]);
+  });
+
+  test("what begins as a run of overlaps ends is drawn at full width", () => {
+    const a = entry("2026-12-18T09:00", "2026-12-18T10:00", "time_block", "a");
+    const b = entry("2026-12-18T09:00", "2026-12-18T10:00", "time_block", "b");
+    const c = entry("2026-12-18T10:00", "2026-12-18T11:00", "time_block", "c");
+    const lanes = Object.fromEntries(
+      day([a, b, c], "2026-12-18").map((segment) => [segment.entry.name, segment.lanes]),
+    );
+    expect(lanes).toEqual({ a: 2, b: 2, c: 1 });
+  });
+
+  test("a run of overlaps lasts as long as its longest entry, not its latest", () => {
+    // c overlaps only a, which b, beginning later, ends before.
+    const a = entry("2026-12-18T09:00", "2026-12-18T12:00", "time_block", "a");
+    const b = entry("2026-12-18T09:30", "2026-12-18T10:00", "time_block", "b");
+    const c = entry("2026-12-18T10:30", "2026-12-18T11:00", "time_block", "c");
+    const lanes = Object.fromEntries(
+      day([a, b, c], "2026-12-18").map((segment) => [segment.entry.name, [segment.lane, segment.lanes]]),
+    );
+    expect(lanes).toEqual({ a: [0, 2], b: [1, 2], c: [1, 2] });
   });
 
   test("of two starting together, the longer is on the left", () => {
@@ -253,6 +286,24 @@ describe("buildAxis", () => {
       expect(axis.y(minute + 5)).toBeGreaterThanOrEqual(axis.y(minute));
     }
     expect(axis.y(at("16:00"))).toBeCloseTo(axis.height);
+  });
+
+  test("a stretch shorter than its band is drawn as it is, and keeps its hours", () => {
+    const segments = day(
+      [entry("2026-12-18T09:00", "2026-12-18T09:58"), entry("2026-12-18T10:02", "2026-12-18T11:00")],
+      "2026-12-18",
+    );
+    const axis = buildAxis(segments, range("09:00", "11:00"));
+    expect(axis.pieces[1]).toMatchObject({ kind: "empty", collapsed: false });
+    expect(axis.pieces[1].height).toBeCloseTo((4 * SPACING.hourPx) / 60);
+    expect(axis.hours).toEqual([9, 10, 11]);
+  });
+
+  test("a moment outside the hours shown is drawn at their edge", () => {
+    const segments = day([entry("2026-12-18T09:00", "2026-12-18T10:00")], "2026-12-18");
+    const axis = buildAxis(segments, range("09:00", "10:00"));
+    expect(axis.y(at("07:00"))).toBe(0);
+    expect(axis.y(at("12:00"))).toBeCloseTo(axis.height);
   });
 
   test("nothing at all is one thin band", () => {

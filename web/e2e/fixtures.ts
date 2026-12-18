@@ -174,12 +174,24 @@ export async function edit(page: Page, name: string, table = TASKS) {
 export const answer = (page: Page, method: string) =>
   page.waitForResponse((response) => response.request().method() === method && response.url().includes("/api/"));
 
-/** A date and time a number of days from today, as a `datetime-local` field takes it. */
+/** A date and time a number of days from today in the bot's zone, Kyiv's, as a `datetime-local` field takes it. */
 export function daysAhead(days: number, time: string): string {
-  const day = new Date(Date.now() + days * 86_400_000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}T${time}`;
+  // en-CA spells a date YYYY-MM-DD; Kyiv's, whatever zone the tests run in.
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(Date.now() + days * 86_400_000);
+  return `${day}T${time}`;
 }
 
-/** The same, as the server stores it: in the bot's zone, Kyiv's, with its offset. */
-export const storedDay = (value: string) => value.slice(0, 10);
+/**
+ * Holds every request to `url` until the returned function is called. The gate
+ * is shut before the route is in place, so releasing it before a request has
+ * reached the route lets that request through too, rather than holding it.
+ */
+export async function hold(page: Page, url: string): Promise<() => void> {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}

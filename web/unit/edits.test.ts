@@ -87,7 +87,17 @@ describe("changesOf", () => {
 
   test("a field spelt one way in the listing and another in a row is no change", () => {
     // The listing has the deadline with its seconds and offset, the row without.
+    expect(task().deadline).toBe("2026-12-20T18:00:00+02:00");
+    expect(changesOf(tasks, task(), typed(tasks, task(), { deadline: "2026-12-20T18:00" }), context)).toEqual({});
+    // And text is sent trimmed, so spaces typed around it are no change either.
     expect(changesOf(tasks, task(), typed(tasks, task(), { description: "  Quarterly " }), context)).toEqual({});
+  });
+
+  test("over a base that cannot be read back, every field is sent", () => {
+    // Stored before a rule, say: a length that is not whole minutes.
+    const old = task({ duration: 30.5 });
+    const draft = typed(tasks, old, { duration: "30", name: "Report v2" });
+    expect(changesOf(tasks, old, draft, context)).toEqual(readRow(tasks, draft));
   });
 
   test("a cleared cell clears its field", () => {
@@ -175,6 +185,22 @@ describe("after a clash", () => {
     const draft = typed(tasks, task(), { duration: "100", name: "Report v2" });
     const moved = rebase(tasks, task(), draft, task({ duration: 90, priority: 8 }), context);
     expect(readRow(tasks, moved)).toMatchObject({ name: "Report v2", duration: 100, priority: 8 });
+  });
+
+  test("a key the row does not read as things stand is the item's, not the base's", () => {
+    // A daily block's end retimed: the row puts its date on the start's, which
+    // a repeating block does not read. Moved to the 5th meanwhile, the block's
+    // end date is the 6th -- and made one-off, it ends there, not on the 1st.
+    const draft = typed(blocks, block(), { endTime: "06:30", endDate: "2026-12-01" });
+    const moved = rebase(
+      blocks,
+      block(),
+      draft,
+      block({ start: "2026-12-05T23:00:00+02:00", end: "2026-12-06T07:00:00+02:00" }),
+      context,
+    );
+    expect(readRow(blocks, moved)).toMatchObject({ start: "2026-12-05T23:00", end: "2026-12-05T06:30" });
+    expect(readRow(blocks, { ...moved, repeat: "once" }).end).toBe("2026-12-06T06:30");
   });
 
   test("the cells marked are the server's fields and any that moved would save something else", () => {

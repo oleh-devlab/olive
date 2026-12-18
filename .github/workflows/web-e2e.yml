@@ -2,7 +2,8 @@ name: Schedule Web Page Tests
 
 # The page tests drive the built page in a browser against the bot's own web
 # app (web/e2e/server.py), so they are run when either side changes: the page,
-# or the Python behind its API.
+# or the Python behind its API: the schedule modules, the vendored scheduler,
+# and core/, which they import more of than it looks (personal_channels, utils).
 on:
   push:
     branches:
@@ -11,9 +12,7 @@ on:
       - 'web/**'
       - 'src/modules/schedule_*.py'
       - 'src/modules/automatic_timetable_py'
-      - 'src/core/web_auth.py'
-      - 'src/core/json_file.py'
-      - 'src/core/time_utils.py'
+      - 'src/core/**'
       - 'requirements.txt'
       - '.github/workflows/web-e2e.yml'
   pull_request:
@@ -23,9 +22,7 @@ on:
       - 'web/**'
       - 'src/modules/schedule_*.py'
       - 'src/modules/automatic_timetable_py'
-      - 'src/core/web_auth.py'
-      - 'src/core/json_file.py'
-      - 'src/core/time_utils.py'
+      - 'src/core/**'
       - 'requirements.txt'
       - '.github/workflows/web-e2e.yml'
 
@@ -33,6 +30,9 @@ jobs:
   e2e:
     name: Page tests in Chromium
     runs-on: ubuntu-latest
+    # A run takes well under a minute; a server or browser that hangs should
+    # not hold the runner for GitHub's six hours.
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
