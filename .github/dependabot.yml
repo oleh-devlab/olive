@@ -27,6 +27,11 @@ updates:
     groups:
       web:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint 8 takes TypeScript below 6.1 only; a TypeScript 7 PR could not
+      # pass `npm run lint`. Drop this once typescript-eslint supports 7.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
     commit-message:
       prefix: deps(web)
 

@@ -18,6 +18,9 @@ logging.getLogger("disnake").setLevel(logging.WARNING)
 logging.getLogger("google_genai").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+# google-genai 3 makes its requests through httpx2, which logs every one of them at INFO.
+logging.getLogger("httpcore2").setLevel(logging.WARNING)
+logging.getLogger("httpx2").setLevel(logging.WARNING)
 
 intents = disnake.Intents().all()
 intents.messages = True
