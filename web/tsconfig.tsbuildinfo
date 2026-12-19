@@ -1,1 +1,0 @@
-{"root":["./src/App.tsx","./src/Schedule.tsx","./src/Table.tsx","./src/TimerPanel.tsx","./src/api.ts","./src/calendar.ts","./src/columns.tsx","./src/dates.ts","./src/dialogs.tsx","./src/edits.ts","./src/icons.tsx","./src/main.tsx","./src/search.ts","./src/tables.tsx","./src/timer.ts","./src/types.ts","./vite.config.ts"],"version":"6.0.3"}
