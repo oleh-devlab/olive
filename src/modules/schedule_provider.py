@@ -949,6 +949,38 @@ def _set_aside(filepath: Path, reason: object) -> dict:
     return _empty_schedule()
 
 
+def _misshapen(data: dict) -> str | None:
+    """
+    What makes a schedule file's data no schedule, or None when nothing does:
+    an item list that is not a list, an entry that is not an item its kind's
+    reader takes, an id or a mark that is not a whole number. Checked once, as
+    the file is read, rather than met by whichever reader comes to it first --
+    each in a way of its own, every read of the user's schedule failing, and
+    nothing saying where. A time block may have no id yet: it is given one as
+    it is read (see `_load_data`).
+    """
+    readers = [(kind.list_key, kind.mark_key, kind.from_dict) for kind in KINDS.values()]
+    readers.append(("completed_tasks", None, _dict_to_completed_task))
+    for list_key, mark_key, read in readers:
+        if mark_key is not None and mark_key in data and type(data[mark_key]) is not int:
+            return f"'{mark_key}' is {data[mark_key]!r}, not a whole number"
+        items = data.get(list_key, [])
+        if not isinstance(items, list):
+            return f"'{list_key}' is a JSON {type(items).__name__}, not a list"
+        for index, item in enumerate(items):
+            where = f"'{list_key}' entry {index}"
+            if not isinstance(item, dict):
+                return f"{where} is a JSON {type(item).__name__}, not an item"
+            item_id = item.get("id")
+            if type(item_id) is not int and not (list_key == "time_blocks" and not item_id):
+                return f"{where} has the id {item_id!r}, not a whole number"
+            try:
+                read(item)
+            except Exception as e:
+                return f"{where} cannot be read: {type(e).__name__}: {e}"
+    return None
+
+
 class ScheduleProvider:
 
     def _load_data(self, user_id: int) -> dict:
@@ -961,7 +993,9 @@ class ScheduleProvider:
         it, and the operator could not get the user's schedule back. A file
         that cannot be read at all (an I/O error, no permission) raises: what
         the next write would do to it is the same, and the disk is no place to
-        guess.
+        guess. So is one whose lists hold what is no item (`_misshapen`): a
+        hand edit, say, or a file put back from elsewhere -- the log says what
+        was wrong and where, for the operator to mend it and put it back.
         """
         filepath = get_schedule_file(user_id)
         try:
@@ -973,6 +1007,9 @@ class ScheduleProvider:
             return _set_aside(filepath, e)
         if not isinstance(data, dict):
             return _set_aside(filepath, f"a JSON {type(data).__name__}, not an object")
+        wrong = _misshapen(data)
+        if wrong:
+            return _set_aside(filepath, wrong)
         # A block stored before blocks had ids is given one as it is read, the
         # same one every read until a write keeps it: readers never write, and
         # some read off the event loop, as the solver does.

@@ -774,6 +774,36 @@ class TestTheFileOnDisk(ProviderTestCase):
                 kept[0].unlink()
                 self.path().unlink()
 
+    def test_one_whose_lists_hold_what_is_no_item_is_kept_aside_and_the_log_says_where(self):
+        good = {"id": 1, "name": "Report", "duration": 30}
+        for damaged, said in (
+            ({"folders": None}, "'folders' is a JSON NoneType, not a list"),
+            ({"tasks": [good, "Report"]}, "'tasks' entry 1 is a JSON str, not an item"),
+            ({"tasks": [{**good, "id": "1"}]}, "'tasks' entry 0 has the id '1', not a whole number"),
+            ({"tasks": [{**good, "id": True}]}, "'tasks' entry 0 has the id True"),
+            ({"tasks": [good], "last_task_id": "7"}, "'last_task_id' is '7', not a whole number"),
+            ({"routines": [{"id": 1, "name": "Walk", "duration": "soon"}]}, "'routines' entry 0 cannot be read"),
+            ({"completed_tasks": [{**good, "duration": "soon"}]}, "'completed_tasks' entry 0 cannot be read"),
+        ):
+            with self.subTest(damaged=damaged):
+                self.path().write_text(json.dumps(damaged))
+                with self.assertLogs(schedule_provider.logger, "ERROR") as logs:
+                    self.assertEqual(self.provider.list_folders(USER), [])
+                self.assertIn(said, logs.output[0])
+                kept = list(self.path().parent.glob(self.path().name + ".unreadable-*"))
+                self.assertEqual([json.loads(k.read_text()) for k in kept], [damaged])
+                kept[0].unlink()
+
+    def test_one_from_before_a_field_or_an_id_is_still_read_as_it_is(self):
+        old = {
+            "tasks": [{"id": 1, "name": "Report", "duration": 30}],
+            "time_blocks": [{"start": "2026-01-05T09:00:00", "end": "2026-01-05T10:00:00", "daily": False}],
+        }
+        self.path().write_text(json.dumps(old))
+        with self.assertNoLogs(schedule_provider.logger, "ERROR"):
+            self.assertEqual([t.name for t in self.provider.list_tasks(USER)], ["Report"])
+            self.assertEqual(len(self.provider.list_time_blocks(USER)), 1)
+
     def test_one_that_cannot_be_read_at_all_is_an_error_not_an_empty_schedule(self):
         self.path().mkdir()  # opening it fails the way a disk or a permission would
         with self.assertRaises(OSError):

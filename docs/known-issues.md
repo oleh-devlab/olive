@@ -28,15 +28,3 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 5. Longer term, revert only the agent's own changes rather than the whole file: both the automatic revert and the Undo button restore the whole schedule today. The provider already has what that needs: `ScheduleProvider.update` takes the item as the agent left it as `base` and refuses, with `ScheduleConflictError`, a field changed since by someone else, so each of the agent's edits can be undone as an update of its own, a create as a remove.
 
 **Until it is fixed:** don't change the schedule on the page or with commands while the agent is answering.
-
-## A schedule file whose lists hold something other than items cannot be read
-
-**Where:** `ScheduleProvider._load_data` in `src/modules/schedule_provider.py`, and every reader under it (`list_tasks`, `list_routines`, `list_timeblocks`, `list_folders`, `place_folder`, `remove_folder`, `_folder_name`, …).
-
-**What a user sees:** if the file has `"folders": null`, a string in a list where an item should be, or an item without a field its kind needs, every read of that user's schedule fails: the web page answers 500, and commands and the schedule message fail the same way. Nothing tells the user or the operator which part of the file is wrong.
-
-**Why:** `_load_data` only checks that the file is a JSON object; a file that is not one is set aside and read as empty. It does not check the lists inside, so each reader meets the bad entry itself and fails in its own way (`AttributeError`, `TypeError`, `KeyError`). The bot never writes such a file: it takes a hand edit, or a file restored from elsewhere.
-
-**What the fix should be:** check the shape once, in `_load_data`: each of the item lists is a list, and each entry in it is an object the kind's reader accepts. Then decide what a bad one means, the same for every kind: set the whole file aside and log what was wrong, as is done already for a file that is not an object, or drop only the bad entries from what is read and log them. Dropping them from what is read means the next write leaves them out of the file too, so it has to keep a copy beside it as `_set_aside` does. Doing this for folders alone, where a reviewer found it, would leave the other three kinds failing as before.
-
-**Until it is fixed:** don't edit a schedule file by hand while the bot is running, and check that what you put back is a schedule the bot wrote.
