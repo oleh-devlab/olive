@@ -10,6 +10,7 @@ from core import cache
 from core.paged_message import Page, PageSource, PaginationView, blank_buttons, ensure_controller
 from core.utils import get_phrases
 from modules.schedule_engine import get_solved_schedule
+from modules.schedule_exceptions import ScheduleValidationError
 from modules.schedule_models import NOT_CALCULATED, SolvedSchedule
 from modules.schedule_pagination import (
     MESSAGE_LIMIT,
@@ -320,27 +321,19 @@ class ScheduleUI(commands.Cog):
             except Exception as e:
                 logger.debug("Failed to grey out the skip button: %s", e)
 
-        # Read and written with no await between: the routine may have been
-        # removed or skipped further, from the page or the agent, while the
-        # button was greyed out above.
+        # A day's button only ever skips further (`only_later`): the message may
+        # be from before a longer skip, made from the page or the agent while
+        # it was greyed out above, and that skip is left as it is. The provider
+        # reads and writes the routine with nothing in between.
         user_id = controller.user_id
-        current_routine = provider.get_routine(user_id, routine_id)
-        if not current_routine:
-            await self.send_followup(interaction, f"Routine {routine_id} not found.")
+        try:
+            skipped = provider.skip_routine(user_id, routine_id, resume_after_date, only_later=True)
+        except ScheduleValidationError as e:
+            logger.info(f"[User {user_id}] Skip button for routine {routine_id} left it as it is: {e}")
+            await self.send_followup(interaction, str(e))
             return
 
-        current_resume = getattr(current_routine, "resume_after", None)
-        if current_resume and current_resume > resume_after_date:
-            logger.info(
-                f"[User {user_id}] Routine {routine_id} skip ignored in UI: "
-                f"current resume_after ({current_resume}) is later than requested ({resume_after_date})"
-            )
-            await self.send_followup(
-                interaction, f"Routine is already skipped until {current_resume.strftime('%d.%m.%Y')}."
-            )
-            return
-
-        if not provider.skip_routine(user_id, routine_id, resume_after_date):
+        if not skipped:
             await self.send_followup(interaction, f"Routine {routine_id} not found.")
             return
         await self.send_followup(interaction, f"Routine {routine_id} skipped.")

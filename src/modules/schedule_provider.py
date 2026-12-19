@@ -1716,8 +1716,27 @@ class ScheduleProvider:
                 return _dict_to_routine(r)
         return None
 
-    def skip_routine(self, user_id: int, routine_id: int, resume_after_date: datetime.date) -> bool:
-        """Not planned up to and including `resume_after_date`. False when there is no such routine."""
+    def skip_routine(
+        self, user_id: int, routine_id: int, resume_after_date: datetime.date, only_later: bool = False
+    ) -> bool:
+        """Not planned up to and including `resume_after_date`. False when there is no such routine.
+
+        `/routine skip` sets the date whatever it was, which is also how a skip
+        is cut short. A skip asked for from a day of the schedule -- Discord's
+        button under it, an entry in the page's calendar -- only ever reaches
+        further (`only_later`): the schedule shown may be from before a longer
+        skip, and a day still drawn there would otherwise bring back the days
+        after it without a word.
+        """
+        if only_later:
+            routine = self.get_routine(user_id, routine_id)
+            if routine is None:
+                return False
+            current = getattr(routine, "resume_after", None)
+            if current and current > resume_after_date:
+                raise ScheduleValidationError(
+                    f"Routine {routine_id} is already skipped until {current.strftime('%d.%m.%Y')}."
+                )
         try:
             self.update_routine(user_id, routine_id, {"resume_after": resume_after_date})
         except ScheduleItemNotFoundError:

@@ -1566,13 +1566,14 @@ dialog .settings-notice p {
 
 /* A routine's entry asks for it to be skipped when clicked. The focus ring
    is an outline, which moves nothing the calendar measures; above the veil
-   and the entries beside it, so it is seen whole. */
+   and the entries beside it, as one pointed at is, so it is seen whole, and
+   below the days' names, which stay on top as the calendar scrolls. */
 .entry[role="button"] {
   cursor: pointer;
 }
 
 .entry[role="button"]:focus-visible {
-  z-index: 2;
+  z-index: 1;
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }

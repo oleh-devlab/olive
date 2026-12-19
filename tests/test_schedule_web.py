@@ -897,6 +897,27 @@ class TestRoutineTable(SignedInTestCase):
 
         self.assertEqual((await self.client.post("/api/routines/99/skip", json={})).status, 404)
 
+    async def test_a_skip_from_a_day_of_the_calendar_never_cuts_one_short(self):
+        created = await (await self.client.post("/api/routines", json=routine_row())).json()
+        path = f"/api/routines/{created['id']}/skip"
+        today = datetime.date.today()
+        later = (today + datetime.timedelta(days=2)).strftime("%d.%m.%Y")
+        await self.client.post(path, json={"resume_after": later})
+
+        response = await self.client.post(path, json={"resume_after": today.strftime("%d.%m.%Y"), "only_later": True})
+        self.assertEqual(response.status, 400)
+        self.assertIn(f"already skipped until {later}", (await response.json())["error"])
+        self.assertEqual(self.provider.get_routine(USER, created["id"]).resume_after.strftime("%d.%m.%Y"), later)
+
+        # Without it, as from the table's dialog or /routine skip, the date is set.
+        response = await self.client.post(path, json={"resume_after": today.strftime("%d.%m.%Y"), "only_later": False})
+        self.assertEqual((await response.json())["resume_after"], today.strftime("%d.%m.%Y"))
+
+        for flag in (1, "yes"):
+            with self.subTest(flag=flag):
+                self.assertEqual((await self.client.post(path, json={"only_later": flag})).status, 400)
+        self.assertEqual((await self.client.post("/api/routines/99/skip", json={"only_later": True})).status, 404)
+
     async def test_the_routine_limit_holds(self):
         with mock.patch.object(settings, "schedule_max_routines_per_user", 1, create=True):
             self.assertEqual((await self.client.post("/api/routines", json=routine_row())).status, 201)

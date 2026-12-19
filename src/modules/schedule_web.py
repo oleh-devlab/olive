@@ -132,6 +132,18 @@ def _whole_number(row: dict, key: str) -> int | None:
     return value
 
 
+def _flag(row: dict, key: str) -> bool:
+    """A field that is either absent, null (both false), or true or false -- never a number or a string."""
+    value = row.get(key)
+    if value is None:
+        return False
+
+    if not isinstance(value, bool):
+        raise ScheduleValidationError(f"'{key}' must be true or false.")
+
+    return value
+
+
 @dataclasses.dataclass(frozen=True)
 class ItemKind:
     """One kind of schedule item as the API serves it: under which of the provider's kinds, and shown how."""
@@ -691,7 +703,11 @@ class ScheduleWebApp:
         return web.json_response({"folders": [folder_to_dict(f) for f in folders]})
 
     async def skip_routine(self, request: web.Request) -> web.Response:
-        """`/routine skip`: through a given date (`resume_after`, `DD.MM.YYYY`), for a number of `days`, or today."""
+        """`/routine skip`: through a given date (`resume_after`, `DD.MM.YYYY`), for a number of `days`, or today.
+
+        With `only_later`, as from a day of the calendar, a skip already
+        reaching further is refused rather than cut short (see the provider).
+        """
         user_id = self._user_id(request)
         routine_id = int(request.match_info["item_id"])
         body = await self._json_body(request)
@@ -701,8 +717,11 @@ class ScheduleWebApp:
             resume_after = validate_skip_routine_data(
                 days=_whole_number(body, "days"), resume_after=_text(body, "resume_after")
             )
+            skipped = self.provider.skip_routine(
+                user_id, routine_id, resume_after, only_later=_flag(body, "only_later")
+            )
 
-        if not self.provider.skip_routine(user_id, routine_id, resume_after):
+        if not skipped:
             raise _error(web.HTTPNotFound, f"Routine {routine_id} not found.")
 
         return web.json_response(routine_to_dict(self.provider.get_routine(user_id, routine_id)))

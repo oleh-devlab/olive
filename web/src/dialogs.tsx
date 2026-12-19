@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { localToday, storedDate } from "./dates";
+import { botClock } from "./calendar";
+import { storedDate } from "./dates";
 import type { Folder, Routine, Task } from "./types";
 
 // Each dialog opens when it is given an item and reports back once, when it
@@ -133,23 +134,44 @@ export function FolderDialog({
   );
 }
 
-// A routine to skip, from its row or from its entry in the calendar: the
+// A routine to skip, from its row or from its entry in the calendar. The
 // entry's day is offered first, as Discord's buttons under each day skip it
-// up to that day -- or today, for a day already begun or one gone by.
+// up to that day -- or today, for a day gone by -- and a skip asked for from
+// it only reaches further (`onlyLater`): the calendar may show a schedule
+// from before a longer one, which the server then leaves as it is.
 export interface Skipping {
   routine: Pick<Routine, "id" | "name">;
   day?: string;
+  onlyLater?: boolean;
 }
 
-export function SkipDialog({ skipping, onDone }: { skipping: Skipping | null; onDone: (resumeAfter: string | null) => void }) {
+// Today, the first day a skip may reach, is the bot's, read off the last solve
+// the way the calendar reads its days (`clock`, a time the bot wrote): the
+// browser's own day may be another one.
+export function SkipDialog({
+  skipping,
+  clock,
+  onDone,
+}: {
+  skipping: Skipping | null;
+  clock: string | null;
+  onDone: (resumeAfter: string | null) => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const until = useRef<HTMLInputElement>(null);
+  // The latest, for the dialog to read as it opens: a new solve read while it
+  // is open must not open it again.
+  const clockNow = useRef(clock);
+  useEffect(() => {
+    clockNow.current = clock;
+  }, [clock]);
 
   useEffect(() => {
     if (!skipping || !dialog.current || !until.current) return;
-    const today = localToday();
+    const { day } = skipping;
+    const today = botClock(Date.now(), clockNow.current).day;
     until.current.min = today;
-    until.current.value = skipping.day && skipping.day > today ? skipping.day : today;
+    until.current.value = day && day > today ? day : today;
     dialog.current.returnValue = "";
     dialog.current.showModal();
   }, [skipping]);

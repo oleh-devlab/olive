@@ -264,7 +264,7 @@ export default function App({ loginError }: { loginError?: string }) {
   // The same function every render: the calendar's entries are drawn again
   // only when what they are handed changes.
   const skipFromCalendar = useCallback(
-    (routine: Skipping["routine"], day: string) => setSkipping({ routine, day }),
+    (routine: Skipping["routine"], day: string) => setSkipping({ routine, day, onlyLater: true }),
     [],
   );
   const [naming, setNaming] = useState<Naming | null>(null);
@@ -437,9 +437,9 @@ export default function App({ loginError }: { loginError?: string }) {
     }
   }
 
-  async function skip(routine: Skipping["routine"], resumeAfter: string) {
+  async function skip({ routine, onlyLater = false }: Skipping, resumeAfter: string) {
     try {
-      await api("POST", `/api/routines/${routine.id}/skip`, { resume_after: resumeAfter });
+      await api("POST", `/api/routines/${routine.id}/skip`, { resume_after: resumeAfter, only_later: onlyLater });
       setRoutinesReload((reload) => ({ version: reload.version + 1, renew: false }));
       dataChanged();
       notify(`Routine #${routine.id} is skipped up to and including ${resumeAfter}.`);
@@ -877,8 +877,9 @@ export default function App({ loginError }: { loginError?: string }) {
       />
       <SkipDialog
         skipping={skipping}
+        clock={solved?.computed_at ?? solved?.items[0]?.start ?? null}
         onDone={(resumeAfter) => {
-          if (skipping && resumeAfter !== null) void skip(skipping.routine, resumeAfter);
+          if (skipping && resumeAfter !== null) void skip(skipping, resumeAfter);
           setSkipping(null);
         }}
       />

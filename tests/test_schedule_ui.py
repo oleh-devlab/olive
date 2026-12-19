@@ -27,6 +27,7 @@ import cogs.schedule.ui as ui  # noqa: E402
 from core.paged_message import BLANK_LABEL, PaginationView  # noqa: E402
 from modules.schedule_models import NOT_CALCULATED, ScheduleItem, SolvedSchedule  # noqa: E402
 from modules import schedule_formatter, schedule_provider  # noqa: E402
+from modules.schedule_exceptions import ScheduleValidationError  # noqa: E402
 from tests.test_schedule_engine import keep_choices_apart  # noqa: E402
 
 DAY = datetime.date(2026, 8, 26)
@@ -334,7 +335,7 @@ class TestTheRedraw(unittest.IsolatedAsyncioTestCase):
 
 
 class TestTheSkipButton(unittest.IsolatedAsyncioTestCase):
-    """A skip button greys itself out before the skip, then reads and writes the routine with nothing in between."""
+    """A skip button greys itself out before the skip, which only ever reaches further."""
 
     def setUp(self):
         self.cog = ui.ScheduleUI(mock.Mock())
@@ -349,36 +350,35 @@ class TestTheSkipButton(unittest.IsolatedAsyncioTestCase):
         self.interaction.response.defer = mock.AsyncMock()
         self.interaction.followup.send = mock.AsyncMock(side_effect=lambda text, **_: self.order.append(text))
 
-    async def press(self, routine, skipped=True):
+    async def press(self, skipped=True):
         async def grey(**_):
             self.order.append(("greyed", self.button.disabled))
 
+        def skip_routine(*_, **__):
+            self.order.append("skip")
+            if isinstance(skipped, Exception):
+                raise skipped
+            return skipped
+
         self.interaction.edit_original_response = mock.AsyncMock(side_effect=grey)
-        with (
-            mock.patch.object(ui.provider, "get_routine", side_effect=lambda *_: self.order.append("read") or routine),
-            mock.patch.object(
-                ui.provider, "skip_routine", side_effect=lambda *_: self.order.append("skip") or skipped
-            ) as skip,
-        ):
+        with mock.patch.object(ui.provider, "skip_routine", side_effect=skip_routine) as skip:
             await self.cog.handle_skip_button(self.interaction)
         return skip
 
-    async def test_the_button_is_greyed_out_before_the_routine_is_read_and_skipped(self):
-        skip = await self.press(mock.Mock(resume_after=None))
+    async def test_the_button_is_greyed_out_before_the_routine_is_skipped_only_further(self):
+        skip = await self.press()
 
-        self.assertEqual(self.order, [("greyed", True), "read", "skip", "Routine 7 skipped."])
-        skip.assert_called_once_with(1, 7, datetime.date(2026, 12, 20))
+        self.assertEqual(self.order, [("greyed", True), "skip", "Routine 7 skipped."])
+        skip.assert_called_once_with(1, 7, datetime.date(2026, 12, 20), only_later=True)
 
-    async def test_a_routine_skipped_further_meanwhile_is_left_as_it_is(self):
-        skip = await self.press(mock.Mock(resume_after=datetime.date(2026, 12, 31)))
+    async def test_a_routine_skipped_further_meanwhile_is_said_to_be(self):
+        await self.press(ScheduleValidationError("Routine 7 is already skipped until 31.12.2026."))
 
-        skip.assert_not_called()
-        self.assertEqual(self.order[-1], "Routine is already skipped until 31.12.2026.")
+        self.assertEqual(self.order[-1], "Routine 7 is already skipped until 31.12.2026.")
 
     async def test_a_routine_removed_meanwhile_is_said_to_be_gone(self):
-        skip = await self.press(None)
+        await self.press(False)
 
-        skip.assert_not_called()
         self.assertEqual(self.order[-1], "Routine 7 not found.")
 
 

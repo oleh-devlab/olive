@@ -75,6 +75,41 @@ class ProviderTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
 
+class TestSkippingARoutine(ProviderTestCase):
+    """`/routine skip` sets the date; a skip from a day of the schedule only reaches further."""
+
+    def setUp(self):
+        super().setUp()
+        self.id = self.provider.add_routine(USER, routine())
+        self.today = datetime.date.today()
+
+    def until(self) -> datetime.date | None:
+        return self.provider.get_routine(USER, self.id).resume_after
+
+    def test_a_skip_sets_the_date_even_cutting_one_short(self):
+        self.provider.skip_routine(USER, self.id, self.today + datetime.timedelta(days=5))
+        self.provider.skip_routine(USER, self.id, self.today + datetime.timedelta(days=1))
+
+        self.assertEqual(self.until(), self.today + datetime.timedelta(days=1))
+
+    def test_one_from_a_day_reaches_further_but_never_cuts_one_short(self):
+        self.assertTrue(self.provider.skip_routine(USER, self.id, self.today, only_later=True))
+        later = self.today + datetime.timedelta(days=2)
+        self.assertTrue(self.provider.skip_routine(USER, self.id, later, only_later=True))
+        self.assertEqual(self.until(), later)
+
+        with self.assertRaisesRegex(ScheduleValidationError, rf"already skipped until {later:%d\.%m\.%Y}"):
+            self.provider.skip_routine(USER, self.id, self.today, only_later=True)
+        self.assertEqual(self.until(), later)
+
+        # The same day again is no change, and no refusal.
+        self.assertTrue(self.provider.skip_routine(USER, self.id, later, only_later=True))
+
+    def test_a_routine_that_is_gone_is_said_to_be(self):
+        self.assertFalse(self.provider.skip_routine(USER, 99, self.today, only_later=True))
+        self.assertFalse(self.provider.skip_routine(USER, 99, self.today))
+
+
 class TestTaskLimit(ProviderTestCase):
     def test_a_task_past_the_limit_is_refused_and_not_stored(self):
         self.limit(2)

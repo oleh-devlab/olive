@@ -415,6 +415,14 @@ function CalendarGrid({
     if (!segment) onPoint?.(null);
     else if (!isPointed(segment.entry, pointed)) onPoint?.(segment.entry);
   });
+  // A routine's entry holding the focus goes away with it once skipped and
+  // the schedule read again, and the focus with it, to nowhere -- a removed
+  // element tells nothing of losing it either. Noticed after each render, and
+  // kept in the calendar, so the keyboard goes on from where it was.
+  const focusInside = useRef(false);
+  useEffect(() => {
+    if (focusInside.current && document.activeElement === document.body) scroller.current?.focus({ preventScroll: true });
+  });
 
   // How wide a day is decides how many lines a name wraps to, and so how tall
   // the calendar is: measured before it is drawn.
@@ -501,6 +509,15 @@ function CalendarGrid({
     <div
       className={`calendar${scrolls ? " scrolls" : ""}${narrow ? " narrow" : ""}${pointing ? " pointing" : ""}`}
       ref={scroller}
+      role="group"
+      aria-label="Calendar"
+      tabIndex={-1}
+      onFocus={() => {
+        focusInside.current = true;
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) focusInside.current = false;
+      }}
       style={
         {
           "--days": days.length,
