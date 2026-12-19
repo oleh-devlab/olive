@@ -61,7 +61,7 @@ export interface Me {
   name: string;
 }
 
-// What GET /api/schedule hands out: the engine's last solve (shedry_web.schedule_to_json).
+// What GET /api/schedule hands out: the engine's last solve (schedule_web.schedule_to_json).
 export type EntryType = "task" | "fixed_routine" | "flexible_routine" | "time_block";
 
 export interface ScheduleEntry {

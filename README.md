@@ -90,7 +90,7 @@ This project relies on the following Git submodules to extend its core functiona
     - *Tip:* You can quickly revert the file by running `git checkout -- requirements.txt` or `git restore requirements.txt`.
 7. *(Optional)* Fill in `phrases.json`.
     - Comprehensive documentation for `phrases.json` is currently unavailable, so you will need to check the source code to fill in the parts you want to change. However, you can review the [multi-server format documentation](/docs/multi-server-phrases.md).
-8. *(Optional)* Turn on Shedry, the schedule web editor: see [docs/shedry.md](/docs/shedry.md).
+8. *(Optional)* Turn on Shedry, the schedule web editor: see [docs/schedule-web.md](/docs/schedule-web.md).
 9. Run the bot:
     ```bash
     # Make sure you are in the `src` directory
@@ -103,5 +103,5 @@ This project relies on the following Git submodules to extend its core functiona
 ## Notes
 
 - **Known issues.** Bugs that were found and are not fixed yet, with what the fix should be: [known issues](/docs/known-issues.md).
-- **Shedry, the schedule web editor.** Optional: a page where users edit their schedule's tasks, routines and time blocks as tables, signed in with Discord. Off until configured — see [Shedry](/docs/shedry.md).
+- **Shedry, the schedule web editor.** Optional: a page where users edit their schedule's tasks, routines and time blocks as tables, signed in with Discord. Off until configured — see [Shedry](/docs/schedule-web.md).
 - **Reloading cogs.** `/reload_cogs` restarts a cog, but it does **not** pick up changes made in `src/core/` or `src/modules/` — those need a full bot restart. See [cog hot reloading](/docs/cog_hot_reloading.md).

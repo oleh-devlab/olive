@@ -22,7 +22,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: `${python} e2e/server.py ../src/static/shedry ${port}`,
+    command: `${python} e2e/server.py ../src/static/schedule ${port}`,
     url: `http://127.0.0.1:${port}/__test__/ready`,
     reuseExistingServer: false,
     stdout: "pipe",

@@ -1,7 +1,7 @@
-name: Shedry Tests
+name: Shedry (schedule web page) tests
 
 # The page tests drive the built page in a browser against the bot's own web
-# app (shedry/e2e/server.py), so they are run when either side changes: the page,
+# app (web/e2e/server.py), so they are run when either side changes: the page,
 # or the Python behind its API: the schedule modules, the vendored scheduler,
 # and core/, which they import more of than it looks (personal_channels, utils).
 on:
@@ -9,22 +9,22 @@ on:
     branches:
       - '**'
     paths:
-      - 'shedry/**'
+      - 'web/**'
       - 'src/modules/schedule_*.py'
       - 'src/modules/automatic_timetable_py'
       - 'src/core/**'
       - 'requirements.txt'
-      - '.github/workflows/shedry-e2e.yml'
+      - '.github/workflows/web-e2e.yml'
   pull_request:
     branches:
       - '**'
     paths:
-      - 'shedry/**'
+      - 'web/**'
       - 'src/modules/schedule_*.py'
       - 'src/modules/automatic_timetable_py'
       - 'src/core/**'
       - 'requirements.txt'
-      - '.github/workflows/shedry-e2e.yml'
+      - '.github/workflows/web-e2e.yml'
 
 jobs:
   e2e:
@@ -53,20 +53,20 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version-file: shedry/.node-version
+          node-version-file: web/.node-version
           cache: npm
-          cache-dependency-path: shedry/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
       - name: Install Node dependencies
-        working-directory: shedry
+        working-directory: web
         run: npm ci --no-audit --no-fund
 
       - name: Install Chromium
-        working-directory: shedry
+        working-directory: web
         run: npx playwright install --with-deps chromium
 
       - name: Build the page and run its tests
-        working-directory: shedry
+        working-directory: web
         env:
           PYTHON: python
         run: npm run e2e

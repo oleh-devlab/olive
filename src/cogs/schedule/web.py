@@ -22,7 +22,7 @@ from cogs.schedule.loop import update_interval
 from core.token_manager import token_registry
 from core.web_auth import DiscordOAuth, SessionSigner
 from modules.schedule_provider import ScheduleProvider, channels_registry
-from modules.shedry_web import ShedryApp, oauth_redirect_uri, page_is_built
+from modules.schedule_web import ScheduleWebApp, oauth_redirect_uri, page_is_built
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ def has_schedule_channel(user_id: int) -> bool:
     return channels_registry.get(user_id) is not None
 
 
-class ShedryServer(commands.Cog):
+class ScheduleWebServer(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.provider = ScheduleProvider()
@@ -44,16 +44,18 @@ class ShedryServer(commands.Cog):
     async def cog_load(self):
         base_url = getattr(settings, "schedule_web_base_url", "")
         if not base_url:
-            logger.info("Shedry is off: schedule_web_base_url is not set.")
+            logger.info("Schedule web editor (Shedry) is off: schedule_web_base_url is not set.")
             return
 
         if not page_is_built():
-            logger.error("Shedry is off: its page is not built. Run scripts/build-shedry.sh.")
+            logger.error("Schedule web editor (Shedry) is off: its page is not built. Run scripts/build-web.sh.")
             return
 
         credentials = token_registry.get_discord_oauth()
         if credentials is None:
-            logger.warning("Shedry is off: tokens.json has no discord_oauth client_id/client_secret.")
+            logger.warning(
+                "Schedule web editor (Shedry) is off: tokens.json has no discord_oauth client_id/client_secret."
+            )
             return
 
         secret = token_registry.get_web_session_secret()
@@ -63,7 +65,7 @@ class ShedryServer(commands.Cog):
 
         client_id, client_secret = credentials
         session_days = getattr(settings, "schedule_web_session_days", 30)
-        app = ShedryApp(
+        app = ScheduleWebApp(
             provider=self.provider,
             oauth=DiscordOAuth(client_id, client_secret, oauth_redirect_uri(base_url)),
             signer=SessionSigner(secret, max_age_seconds=int(session_days * 24 * 3600)),
@@ -87,13 +89,13 @@ class ShedryServer(commands.Cog):
                 break
             except OSError as e:
                 if attempt + 1 == BIND_ATTEMPTS:
-                    logger.error("Shedry could not listen on %s:%s: %s", host, port, e)
+                    logger.error("Schedule web editor (Shedry) could not listen on %s:%s: %s", host, port, e)
                     await self.runner.cleanup()
                     self.runner = None
                     return
                 await asyncio.sleep(1)
 
-        logger.info("Shedry is listening on %s:%s for %s", host, port, base_url)
+        logger.info("Schedule web editor (Shedry) is listening on %s:%s for %s", host, port, base_url)
 
     def cog_unload(self):
         if self.runner is not None:
@@ -107,4 +109,4 @@ class ShedryServer(commands.Cog):
 
 
 def setup(bot: commands.Bot) -> None:
-    bot.add_cog(ShedryServer(bot))
+    bot.add_cog(ScheduleWebServer(bot))

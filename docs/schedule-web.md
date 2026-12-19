@@ -2,7 +2,7 @@
 
 Shedry is a page where the owner of a schedule channel edits their tasks, routines and time blocks as tables. Sign-in is with Discord.
 
-It is not a separate service and not a sync. The server runs inside the bot's process (`cogs/schedule/shedry.py`) and writes through the same `ScheduleProvider`, into the same `data/{user_id}_schedule.json`, as `/task`, `/routine`, `/timeblock` and the agent. The schedule message is recomputed right after every save.
+It is not a separate service and not a sync. The server runs inside the bot's process (`cogs/schedule/web.py`) and writes through the same `ScheduleProvider`, into the same `data/{user_id}_schedule.json`, as `/task`, `/routine`, `/timeblock` and the agent. The schedule message is recomputed right after every save.
 
 Only users who have a schedule channel (`/schedule_channel create`) can sign in. Deleting the channel ends access to the page at once, without waiting for the session to expire.
 
@@ -31,10 +31,10 @@ Only users who have a schedule channel (`/schedule_channel create`) can sign in.
 4. **Reaching it from outside.** The bot listens on `host:port` over plain HTTP. Put HTTPS in front of it: a reverse proxy (Caddy, nginx) or a tunnel (Cloudflare Tunnel, Tailscale Funnel) that forwards `schedule_web_base_url` to `127.0.0.1:8080`. This also works on Termux, which has no public address.
    - When `base_url` starts with `https://`, cookies are marked `Secure` and the browser will not send them over HTTP.
    - Do not expose the port to the internet directly without HTTPS: the session cookie would travel in clear text.
-5. **Build the page**: `scripts/build-shedry.sh`. The page is written in React and TypeScript under `shedry/`, and what the bot serves from `src/static/shedry/` is built from it rather than kept in git.
+5. **Build the page**: `scripts/build-web.sh`. The page is written in React and TypeScript under `web/`, and what the bot serves from `src/static/schedule/` is built from it rather than kept in git.
    - The build runs in a Node container, so the host needs no Node: podman if it is running, otherwise docker. With neither, the script uses the host's npm (Node 26 or newer). `CONTAINER_RUNTIME=podman`, `docker` or `none` picks one.
    - The result does not depend on which one built it, and the files belong to whoever ran the script, whether the runtime is rootless or not.
-   - Run it again after every `git pull` that changes `shedry/`. Without a built page the server does not start, and the log says so.
+   - Run it again after every `git pull` that changes `web/`. Without a built page the server does not start, and the log says so.
 6. Restart the bot. Users get the link with `/schedule_channel web`.
 
 ## What the page does
@@ -65,18 +65,18 @@ Every rule an item keeps is kept by the bot's schedule provider itself, the same
 ```bash
 cd web
 npm ci
-npm run watch   # rebuilds into src/static/shedry/ on every save; reload the browser
+npm run watch   # rebuilds into src/static/schedule/ on every save; reload the browser
 npm run lint
 npm run build   # typecheck, then build
 npm test        # unit tests of what the page works out apart from React; no browser, no bot
 npm run e2e     # build, then the page's tests in Chromium (needs the Python requirements and the submodules)
 ```
 
-The bot has to be running with the web editor on for the page to have an API to talk to. The `Schedule Web Page` workflow runs the lint, the unit tests and the build on every push that touches `shedry/`, and checks that npm, docker and podman build the very same page.
+The bot has to be running with the web editor on for the page to have an API to talk to. The `Schedule Web Page` workflow runs the lint, the unit tests and the build on every push that touches `web/`, and checks that npm, docker and podman build the very same page.
 
-The unit tests in `shedry/unit/` (Vitest) cover what the page works out apart from React -- the search, what an edit sends and how a draft is carried onto a changed item, read through the tables' real columns, the calendar's arithmetic, the timer, dates -- in a fixed time zone and with the clock set per test. They take a fraction of a second, and the `Schedule Web Page` workflow runs them with the lint.
+The unit tests in `web/unit/` (Vitest) cover what the page works out apart from React -- the search, what an edit sends and how a draft is carried onto a changed item, read through the tables' real columns, the calendar's arithmetic, the timer, dates -- in a fixed time zone and with the clock set per test. They take a fraction of a second, and the `Schedule Web Page` workflow runs them with the lint.
 
-The page's tests in `shedry/e2e/` are Playwright scenarios against the real web app: `e2e/server.py` serves the built page and `ShedryApp` over a temporary data directory that is gone when it stops, with no solver behind it and no Discord, and each test signs in as a user of its own (`/__test__/user`, which only that harness has), so the tests run in parallel and share no data. A test reads and writes the user's schedule file directly to stand in for what Discord or another tab changed meanwhile. Timers (a notice's ten seconds, half an hour of nothing happening) run on Playwright's clock, not waited out. A failed test leaves its trace in `shedry/test-results/`, opened with `npx playwright show-trace`. `npm run e2e` builds first, so it never tests a page older than the source. The `Schedule Web Page Tests` workflow runs them whenever `shedry/` or the Python behind the API changes; on a machine with no browser, `npx playwright install chromium` fetches the one the pinned `@playwright/test` expects.
+The page's tests in `web/e2e/` are Playwright scenarios against the real web app: `e2e/server.py` serves the built page and `ScheduleWebApp` over a temporary data directory that is gone when it stops, with no solver behind it and no Discord, and each test signs in as a user of its own (`/__test__/user`, which only that harness has), so the tests run in parallel and share no data. A test reads and writes the user's schedule file directly to stand in for what Discord or another tab changed meanwhile. Timers (a notice's ten seconds, half an hour of nothing happening) run on Playwright's clock, not waited out. A failed test leaves its trace in `web/test-results/`, opened with `npx playwright show-trace`. `npm run e2e` builds first, so it never tests a page older than the source. The `Schedule Web Page Tests` workflow runs them whenever `web/` or the Python behind the API changes; on a machine with no browser, `npx playwright install chromium` fetches the one the pinned `@playwright/test` expects.
 
 ## Security
 
