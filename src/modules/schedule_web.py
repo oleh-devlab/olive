@@ -63,6 +63,7 @@ from modules.schedule_provider import (
     max_timeblocks_per_user,
     read_fields,
     routine_to_dict,
+    solver_setting_limits,
     task_to_dict,
     timeblock_to_dict,
 )
@@ -264,6 +265,8 @@ class ScheduleWebApp:
             web.get("/api/me", self.me),
             web.get("/api/schedule", self.schedule),
             web.post("/api/schedule/recalculate", self.recalculate_schedule),
+            web.get("/api/settings", self.get_settings),
+            web.put("/api/settings/solver", self.set_solver_settings),
             web.get("/api/tasks", self.list_tasks),
             web.get("/api/routines", self.list_routines),
             web.get("/api/time-blocks", self.list_time_blocks),
@@ -444,6 +447,25 @@ class ScheduleWebApp:
         session = self._session(request) or {}
         # As a string: a Discord id does not fit in a JavaScript number.
         return web.json_response({"id": str(user_id), "name": session.get("name", "")})
+
+    async def get_settings(self, request: web.Request) -> web.Response:
+        """The user's settings: the solver's, each as set or at its default, and what each may be."""
+        user_id = self._user_id(request)
+        return web.json_response({"solver": self.provider.solver_settings(user_id), "limits": solver_setting_limits()})
+
+    async def set_solver_settings(self, request: web.Request) -> web.Response:
+        """Some of the solver's settings, by name: kept to the provider's rules, as `/schedule_channel settings` is.
+
+        A change is a solve to make again, so the Discord message is told, as
+        of any write. Answers with the solver's settings as they are now.
+        """
+        user_id = self._user_id(request)
+        body = await self._json_body(request)
+        with _as_http_errors():
+            if not self.provider.update_schedule_settings(user_id, _object(body)):
+                raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
+        self._changed(user_id)
+        return web.json_response({"solver": self.provider.solver_settings(user_id)})
 
     async def schedule(self, request: web.Request) -> web.Response:
         """The last solve, or a new one if the data has changed since: cheap whenever nothing has."""

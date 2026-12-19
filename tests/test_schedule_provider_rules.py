@@ -225,7 +225,7 @@ class TestDataRevision(ProviderTestCase):
         schedule_provider.channels_registry.save({str(USER): {"channel_id": 1}})
         before = schedule_provider.data_revision(USER)
 
-        self.provider.update_schedule_settings(USER, planning_days=21)
+        self.provider.update_schedule_settings(USER, {"planning_days": 21})
 
         self.assertNotEqual(schedule_provider.data_revision(USER), before)
 
@@ -903,3 +903,97 @@ class TestWhatMovesTheRevision(ProviderTestCase):
         for name in SOLVER_TASK_FIELDS:
             with self.subTest(name):
                 self.assertIn(name, stored)
+
+
+class TestSolverSettings(ProviderTestCase):
+    """Every rule a solver setting keeps is the provider's, so `/schedule_channel settings` and the page keep the same."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(schedule_provider.channels_registry, "path", Path(tmp.name) / "channels.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1}})
+
+    def test_one_not_set_is_at_its_default(self):
+        with mock.patch.object(settings, "schedule_default_packer_timeout", 4.0, create=True):
+            self.assertEqual(
+                self.provider.solver_settings(USER),
+                {
+                    "planning_days": 14,
+                    "priority_threshold": 5,
+                    "packer_timeout": 4.0,
+                    "gravity_timeout": 0.5,
+                    "step_minutes": 1,
+                },
+            )
+
+    def test_what_is_set_is_what_the_solver_is_given(self):
+        self.provider.update_schedule_settings(
+            USER,
+            {
+                "planning_days": 21,
+                "priority_threshold": 7,
+                "packer_timeout": 5,
+                "gravity_timeout": 1.5,
+                "step_minutes": 5,
+            },
+        )
+        self.assertEqual(self.provider.get_planning_days(USER), 21)
+        self.assertEqual(self.provider.get_priority_threshold(USER), 7)
+        self.assertEqual(self.provider.get_timeouts(USER), {"packer": 5.0, "gravity": 1.5})
+        self.assertEqual(self.provider.get_step_minutes(USER), 5)
+        # Kept beside the channel ids, which stay as they were.
+        self.assertEqual(schedule_provider.channels_registry.get(USER)["channel_id"], 1)
+
+    def test_each_is_kept_to_what_it_may_be_and_a_change_refused_whole(self):
+        for name, value in (
+            ("planning_days", 0),
+            ("planning_days", 61),
+            ("planning_days", 14.5),
+            ("priority_threshold", -1),
+            ("priority_threshold", 11),
+            ("priority_threshold", True),
+            ("packer_timeout", 0),
+            ("packer_timeout", 15.5),
+            ("gravity_timeout", float("inf")),
+            ("gravity_timeout", float("nan")),
+            ("step_minutes", 7),
+            ("step_minutes", "5"),
+            ("solve_faster", 1),
+        ):
+            with self.subTest(name=name, value=value), self.assertRaises(ScheduleValidationError):
+                self.provider.update_schedule_settings(USER, {"planning_days": 30, name: value})
+        self.assertEqual(self.provider.get_planning_days(USER), 14)
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.update_schedule_settings(USER, {})
+
+    def test_its_limits_are_the_operators(self):
+        with (
+            mock.patch.object(settings, "schedule_max_planning_days", 90, create=True),
+            mock.patch.object(settings, "schedule_allowed_step_minutes", [1, 10], create=True),
+        ):
+            self.provider.update_schedule_settings(USER, {"planning_days": 90, "step_minutes": 10})
+            limits = schedule_provider.solver_setting_limits()
+        self.assertEqual(limits["planning_days"]["max"], 90)
+        self.assertEqual(limits["step_minutes"]["choices"], [1, 10])
+
+    def test_a_whole_number_spelt_with_a_point_is_that_number(self):
+        self.provider.update_schedule_settings(USER, {"planning_days": 21.0})
+        self.assertEqual(self.provider.solver_settings(USER)["planning_days"], 21)
+        self.assertIsInstance(self.provider.solver_settings(USER)["planning_days"], int)
+
+    def test_a_setting_set_to_what_it_is_changes_nothing(self):
+        self.provider.update_schedule_settings(USER, {"planning_days": 21})
+        before = schedule_provider.data_revision(USER)
+        with mock.patch.object(self.provider, "save_channels") as save:
+            self.assertTrue(self.provider.update_schedule_settings(USER, {"planning_days": 21, "step_minutes": 1}))
+        save.assert_not_called()
+        self.assertEqual(schedule_provider.data_revision(USER), before)
+        self.provider.update_schedule_settings(USER, {"step_minutes": 5})
+        self.assertNotEqual(schedule_provider.data_revision(USER), before)
+
+    def test_without_a_schedule_channel_there_is_nothing_to_keep_them_by(self):
+        self.assertFalse(self.provider.update_schedule_settings(USER + 1, {"planning_days": 21}))

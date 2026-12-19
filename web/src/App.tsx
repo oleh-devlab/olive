@@ -21,6 +21,7 @@ import {
 import { createPointer } from "./pointing";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Choice, SettingsDialog, Switch } from "./SettingsDialog";
+import { SolverSettings } from "./SolverSettings";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
 import { TimerPanel } from "./TimerPanel";
@@ -783,6 +784,12 @@ export default function App({ loginError }: { loginError?: string }) {
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           sections={[
+            {
+              id: "solver",
+              title: "Solver",
+              kept: "Kept with your schedule, for every page and the bot alike: the same as /schedule_channel settings in Discord.",
+              content: <SolverSettings onChange={dataChanged} fail={fail} />,
+            },
             {
               id: "page",
               title: "Page",

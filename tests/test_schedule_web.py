@@ -1244,3 +1244,50 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSettings(SignedInTestCase):
+    """The solver's settings, read and set from the page by the provider's rules, as `/schedule_channel settings` is."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # Kept beside the channel ids, in the registry -- whose path was fixed
+        # when the provider was imported, so it is pointed elsewhere here.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(schedule_provider.channels_registry, "path", Path(tmp.name) / "channels.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1}})
+
+    async def test_they_are_read_with_what_each_may_be(self):
+        response = await self.client.get("/api/settings")
+        self.assertEqual(response.status, 200)
+        body = await response.json()
+        self.assertEqual(body["solver"]["planning_days"], 14)
+        self.assertEqual(body["limits"]["planning_days"], {"min": 1, "max": 60})
+        self.assertEqual(body["limits"]["step_minutes"]["choices"], [1, 5, 15])
+
+    async def test_one_set_is_kept_and_the_discord_message_told(self):
+        self.redrawn.clear()
+        response = await self.client.put("/api/settings/solver", json={"planning_days": 21, "gravity_timeout": 1.5})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["solver"]["planning_days"], 21)
+        self.assertEqual(self.provider.get_planning_days(USER), 21)
+        self.assertEqual(self.provider.get_timeouts(USER)["gravity"], 1.5)
+        self.assertEqual(self.redrawn, [USER])
+
+    async def test_one_it_may_not_be_is_refused_and_nothing_changes(self):
+        for body in (
+            {"planning_days": 0},
+            {"step_minutes": 7},
+            {"planning_days": 21, "nope": 1},
+            {},
+            [],
+            {"priority_threshold": "5"},
+        ):
+            with self.subTest(body=body):
+                response = await self.client.put("/api/settings/solver", json=body)
+                self.assertEqual(response.status, 400, await response.text())
+                self.assertIn("error", await response.json())
+        self.assertEqual(self.provider.get_planning_days(USER), 14)

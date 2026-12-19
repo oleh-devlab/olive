@@ -3,6 +3,7 @@ import dataclasses
 import datetime
 import json
 import logging
+import math
 import os
 import threading
 import unicodedata
@@ -1030,6 +1031,68 @@ def _misshapen(data: dict) -> str | None:
     return None
 
 
+def _max_planning_days() -> int:
+    return getattr(settings, "schedule_max_planning_days", 60)
+
+
+def _max_timeout() -> float:
+    return float(getattr(settings, "schedule_max_compute_timeout", 15.0))
+
+
+def _allowed_steps() -> list[int]:
+    return list(getattr(settings, "schedule_allowed_step_minutes", [1, 5, 15]))
+
+
+def _solver_defaults() -> dict:
+    """The solver's settings a user has not set: these, read when asked, as an operator's settings.py has them."""
+    return {
+        "planning_days": 14,
+        "priority_threshold": 5,
+        "packer_timeout": float(getattr(settings, "schedule_default_packer_timeout", 3.0)),
+        "gravity_timeout": float(getattr(settings, "schedule_default_gravity_timeout", 0.5)),
+        "step_minutes": 1,
+    }
+
+
+def solver_setting_limits() -> dict:
+    """What each of the solver's settings may be -- the rules `_solver_setting` keeps, said for a page to offer."""
+    return {
+        "planning_days": {"min": 1, "max": _max_planning_days()},
+        "priority_threshold": {"min": 0, "max": 10},
+        "packer_timeout": {"above": 0, "max": _max_timeout()},
+        "gravity_timeout": {"above": 0, "max": _max_timeout()},
+        "step_minutes": {"choices": _allowed_steps()},
+    }
+
+
+def _solver_setting(name: str, value: object) -> int | float:
+    """One of the solver's settings as it is stored, or refused: a whole number, or seconds, within its limits."""
+    limits = solver_setting_limits()
+    if name not in limits:
+        raise ScheduleValidationError(f"There is no solver setting {name!r}.")
+    # `True == 1`: it would pass for a number, and be stored as it came.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ScheduleValidationError(f"'{name}' must be a number.")
+    limit = limits[name]
+    if name in ("packer_timeout", "gravity_timeout"):
+        if not limit["above"] < value <= limit["max"]:
+            raise ScheduleValidationError(f"'{name}' must be more than 0 and at most {limit['max']:g} seconds.")
+        return float(value)
+    if value != int(value):
+        raise ScheduleValidationError(f"'{name}' must be a whole number.")
+    value = int(value)
+    if name == "step_minutes":
+        if value not in limit["choices"]:
+            raise ScheduleValidationError(
+                f"The time step must be one of {', '.join(map(str, limit['choices']))} minutes."
+            )
+        return value
+    if not limit["min"] <= value <= limit["max"]:
+        what = "The number of days planned" if name == "planning_days" else "The priority threshold"
+        raise ScheduleValidationError(f"{what} must be between {limit['min']} and {limit['max']}.")
+    return value
+
+
 class ScheduleProvider:
 
     def _load_data(self, user_id: int) -> dict:
@@ -1110,50 +1173,50 @@ class ScheduleProvider:
         return self.channels.display_channel_id(entry) if entry else None
 
     def get_settings(self, user_id: int) -> dict:
-        """Per-user solver settings, stored alongside the channel ids."""
+        """What is stored for the user beside their channel ids, the solver's settings among it."""
         return channels_registry.get(user_id) or {}
 
+    def solver_settings(self, user_id: int) -> dict:
+        """Every one of the solver's settings, as the user set it or at its default."""
+        stored = self.get_settings(user_id)
+        return {name: stored.get(name, default) for name, default in _solver_defaults().items()}
+
     def get_planning_days(self, user_id: int) -> int:
-        return self.get_settings(user_id).get("planning_days", 14)
+        return self.solver_settings(user_id)["planning_days"]
 
     def get_priority_threshold(self, user_id: int) -> int:
-        return self.get_settings(user_id).get("priority_threshold", 5)
+        return self.solver_settings(user_id)["priority_threshold"]
 
     def get_timeouts(self, user_id: int) -> dict[str, float]:
-        user_data = self.get_settings(user_id)
-        packer = user_data.get("packer_timeout", getattr(settings, "schedule_default_packer_timeout", 3.0))
-        gravity = user_data.get("gravity_timeout", getattr(settings, "schedule_default_gravity_timeout", 0.5))
-        return {"packer": packer, "gravity": gravity}
+        chosen = self.solver_settings(user_id)
+        return {"packer": chosen["packer_timeout"], "gravity": chosen["gravity_timeout"]}
 
     def get_step_minutes(self, user_id: int) -> int:
-        return self.get_settings(user_id).get("step_minutes", 1)
+        return self.solver_settings(user_id)["step_minutes"]
 
-    def update_schedule_settings(
-        self,
-        user_id: int,
-        planning_days: int | None = None,
-        priority_threshold: int | None = None,
-        packer_timeout: float | None = None,
-        gravity_timeout: float | None = None,
-        step_minutes: int | None = None,
-    ) -> bool:
+    def update_schedule_settings(self, user_id: int, changes: dict) -> bool:
+        """
+        Sets some of the user's solver settings, each kept to what it may be
+        (`solver_setting_limits`) whoever sets it -- `/schedule_channel
+        settings` and the web page alike -- and refused whole if any one is
+        not. False when the user has no schedule channel to keep them by.
+
+        A setting set to what it already is changes nothing: no write, and the
+        last solve stays good. The settings live beside the channel ids, not
+        in the schedule file, so a change moves the data revision here.
+        """
+        if not changes:
+            raise ScheduleValidationError("Nothing to change.")
+        settled = {name: _solver_setting(name, value) for name, value in changes.items()}
         data = self.load_channels()
-        user_id_str = str(user_id)
-        if user_id_str not in data:
+        entry = data.get(str(user_id))
+        if entry is None:
             return False
-        if planning_days is not None:
-            data[user_id_str]["planning_days"] = planning_days
-        if priority_threshold is not None:
-            data[user_id_str]["priority_threshold"] = priority_threshold
-        if packer_timeout is not None:
-            data[user_id_str]["packer_timeout"] = packer_timeout
-        if gravity_timeout is not None:
-            data[user_id_str]["gravity_timeout"] = gravity_timeout
-        if step_minutes is not None:
-            data[user_id_str]["step_minutes"] = step_minutes
+        before = self.solver_settings(user_id)
+        if all(before[name] == value for name, value in settled.items()):
+            return True
+        entry.update(settled)
         self.save_channels(data)
-        # The solver's settings live next to the channel ids, not in the
-        # schedule file, but a solve reads them all the same.
         _data_changed(user_id)
         return True
 

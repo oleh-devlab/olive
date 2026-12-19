@@ -684,48 +684,24 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
 
-        max_days = getattr(settings, "schedule_max_planning_days", 60)
-        max_timeout = getattr(settings, "schedule_max_compute_timeout", 15.0)
-        allowed_steps = getattr(settings, "schedule_allowed_step_minutes", [1, 5, 15])
-
-        if planning_days is not None and (planning_days < 1 or planning_days > max_days):
-            return await inter.edit_original_response(
-                f"Please choose a number of days between 1 and {max_days} (large horizons may cause calculation timeouts)."
+        # Every rule a setting keeps is the provider's, for the web page too.
+        changes = {
+            name: value
+            for name, value in (
+                ("planning_days", planning_days),
+                ("priority_threshold", priority_threshold),
+                ("packer_timeout", packer_timeout),
+                ("gravity_timeout", gravity_timeout),
+                ("step_minutes", step_minutes),
             )
-
-        if priority_threshold is not None and (priority_threshold < 0 or priority_threshold > 10):
-            return await inter.edit_original_response("Priority threshold must be between 0 and 10.")
-
-        if packer_timeout is not None and (packer_timeout <= 0 or packer_timeout > max_timeout):
-            return await inter.edit_original_response(
-                f"Packer timeout must be greater than 0 and up to {max_timeout} seconds."
-            )
-
-        if gravity_timeout is not None and (gravity_timeout <= 0 or gravity_timeout > max_timeout):
-            return await inter.edit_original_response(
-                f"Gravity timeout must be greater than 0 and up to {max_timeout} seconds."
-            )
-
-        if step_minutes is not None and step_minutes not in allowed_steps:
-            return await inter.edit_original_response(f"Step minutes must be one of {allowed_steps}.")
-
-        if (
-            planning_days is None
-            and priority_threshold is None
-            and packer_timeout is None
-            and gravity_timeout is None
-            and step_minutes is None
-        ):
+            if value is not None
+        }
+        if not changes:
             return await inter.edit_original_response("Please provide at least one setting to update.")
-
-        success = provider.update_schedule_settings(
-            inter.author.id,
-            planning_days=planning_days,
-            priority_threshold=priority_threshold,
-            packer_timeout=packer_timeout,
-            gravity_timeout=gravity_timeout,
-            step_minutes=step_minutes,
-        )
+        try:
+            success = provider.update_schedule_settings(inter.author.id, changes)
+        except ScheduleValidationError as e:
+            return await inter.edit_original_response(str(e))
         if success:
             msg = "Schedule settings updated:\n"
             if planning_days is not None:

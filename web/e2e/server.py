@@ -60,6 +60,9 @@ def serve(static_dir: Path, port: int, data_dir: Path):
     async def new_user(request: web.Request) -> web.Response:
         user_id = next(ids)
         users.add(user_id)
+        # As someone who made their schedule channel: their settings are kept beside it.
+        registry = schedule_provider.channels_registry
+        registry.save({**registry.load(), str(user_id): {"channel_id": user_id}})
         return web.json_response(
             {
                 "cookie_name": SESSION_COOKIE,
