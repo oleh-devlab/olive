@@ -54,3 +54,5 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 
 **What the fix should be:** measure it when what is above the calendar changes size, not on the window's resize: a `ResizeObserver` on the elements above it (the header, the panel's row), or on the calendar's own position through an `IntersectionObserver`, setting the state from the observer's callback, which the React Compiler's rules allow where setting it from an effect's body is not.
 
+**Until it is fixed:** reloading the page measures it afresh.
+
