@@ -102,6 +102,9 @@ export function Schedule({
   // Counts what reads the schedule again: the reader's returns to this tab,
   // and the bot's timer having worked it out anew.
   const [returns, setReturns] = useState(0);
+  // When the last read failed, if it did: the timer below counts from then,
+  // or a read failing once would stop the page reading on its own for good.
+  const [failedAt, setFailedAt] = useState<number | null>(null);
   const pointed = useSyncExternalStore(pointer?.subscribe ?? noSubscription, pointer?.get ?? pointsAtNothing);
 
   useEffect(() => {
@@ -115,11 +118,18 @@ export function Schedule({
   // The cheap read: the last solve, or a new one if the data changed since.
   useEffect(() => {
     let cancelled = false;
-    api<SolvedSchedule>("GET", "/api/schedule").then((solved) => {
-      if (cancelled) return;
-      setSchedule(solved);
-      onSolved?.(solved);
-    }, fail);
+    api<SolvedSchedule>("GET", "/api/schedule").then(
+      (solved) => {
+        if (cancelled) return;
+        setSchedule(solved);
+        setFailedAt(null);
+        onSolved?.(solved);
+      },
+      (error) => {
+        if (!cancelled) setFailedAt(Date.now());
+        fail(error);
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -130,11 +140,11 @@ export function Schedule({
   // marked out of date, if the data changed since. One read when it is due, not a poll.
   useEffect(() => {
     if (!schedule) return;
-    const wait = untilNextSolve(schedule, Date.now());
+    const wait = untilNextSolve(schedule, Date.now(), failedAt);
     if (wait === null) return;
     const timer = window.setTimeout(() => setReturns((count) => count + 1), wait);
     return () => window.clearTimeout(timer);
-  }, [schedule]);
+  }, [schedule, failedAt]);
 
   // Moves the line that marks the present moment; nothing is fetched.
   useEffect(() => {
@@ -147,9 +157,12 @@ export function Schedule({
     try {
       const solved = await api<SolvedSchedule>("POST", "/api/schedule/recalculate");
       setSchedule(solved);
+      setFailedAt(null);
       onSolved?.(solved);
       setNow(Date.now());
     } catch (error) {
+      // The bot counts its timer from a solve that failed, as the page does.
+      setFailedAt(Date.now());
       fail(error);
     } finally {
       setRecalculating(false);
@@ -748,7 +761,15 @@ export function solveFacts(schedule: SolvedSchedule): string {
 export function planFacts(schedule: SolvedSchedule): string {
   const facts: string[] = [];
   if (schedule.planning_days > 0) facts.push(`horizon ${schedule.planning_days} ${schedule.planning_days === 1 ? "day" : "days"}`);
-  if (schedule.update_seconds) facts.push(`updates every ${formatSeconds(schedule.update_seconds)}`);
+  // What the Discord message says above the schedule: when it is calculated
+  // again on its own, as the user set it.
+  const every = schedule.update_seconds
+    ? `${schedule.update_exact ? "" : "about "}every ${formatSeconds(schedule.update_seconds)}`
+    : null;
+  if (every && schedule.after_changes) facts.push(`recalculated after each change and ${every}`);
+  else if (every) facts.push(`updates ${every}`);
+  else if (schedule.after_changes) facts.push("recalculated after each change");
+  else facts.push("recalculated when you press Recalculate");
   return facts.join(" · ");
 }
 
@@ -773,7 +794,12 @@ function Notes({ schedule, tasks }: { schedule: SolvedSchedule; tasks: Task[] })
   if (schedule.status === "NO_DATA") {
     return (
       <div className="calendar-notes">
-        <p className="muted">Nothing to schedule yet: add a task or a routine below.</p>
+        <p className="muted">
+          {/* Out of date, it was empty when it was worked out: what was added since is not in it yet. */}
+          {schedule.outdated
+            ? "Nothing was planned when your schedule was last calculated."
+            : "Nothing to schedule yet: add a task or a routine below."}
+        </p>
       </div>
     );
   }

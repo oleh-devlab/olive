@@ -1045,6 +1045,14 @@ class TestRecalculationSettings(ProviderTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_a_timer_is_kept_to_when_it_is_a_whole_number_of_the_loop_s_looks(self):
+        # The loop looks every shortest timer, and a timer comes round at a look.
+        self.operator(schedule_min_recalculate_seconds=300)
+        self.assertEqual(
+            [schedule_provider.timer_is_exact(seconds) for seconds in (300, 600, 900, 450, 301)],
+            [True, True, True, False, False],
+        )
+
     def test_a_whole_number_spelt_with_a_point_is_stored_as_that_number(self):
         self.provider.update_recalculation_settings(USER, {"recalculate_every_seconds": 900.0})
         self.assertIs(type(schedule_provider.channels_registry.get(USER)["recalculate_every_seconds"]), int)

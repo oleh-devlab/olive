@@ -20,7 +20,7 @@ from modules.schedule_pagination import (
     paginate_days,
     trim_to_whole_lines,
 )
-from modules.schedule_provider import ScheduleProvider, on_schedule_change
+from modules.schedule_provider import ScheduleProvider, on_schedule_change, timer_is_exact
 from modules.schedule_timeline import group_into_days
 
 logger = logging.getLogger(__name__)
@@ -65,11 +65,17 @@ def minutes(seconds: float) -> str:
 
 
 def update_text(update_seconds: float | None, after_changes: bool) -> str:
-    """When the schedule is recalculated on its own, as the user set it: on a timer, after changes, both or neither."""
+    """When the schedule is recalculated on its own, as the user set it: on a timer, after changes, both or neither.
+
+    "About" a timer the loop cannot keep to the second (`timer_is_exact`).
+    """
+    every = f"every {minutes(update_seconds)} min" if update_seconds else ""
+    if update_seconds and not timer_is_exact(update_seconds):
+        every = "about " + every
     if update_seconds and after_changes:
-        return f"Recalculated after each change and every {minutes(update_seconds)} min"
+        return f"Recalculated after each change and {every}"
     if update_seconds:
-        return f"Auto-updates every {minutes(update_seconds)} min"
+        return f"Auto-updates {every}"
     if after_changes:
         return "Recalculated after each change"
     return "Recalculated when you press Refresh"
@@ -299,6 +305,24 @@ class ScheduleUI(commands.Cog):
         except Exception as e:
             logger.debug("Failed to defer skip-routine interaction: %s", e)
 
+        # The button that was just used is greyed out first, so it cannot be
+        # pressed twice -- and before the skip, whose redraw of the message
+        # (`on_schedule_change`, solved again or marked out of date as the user
+        # chose) would otherwise race this edit and could lose to it.
+        current_view = controller.last_view
+        if current_view:
+            for child in current_view.children:
+                if getattr(child, "custom_id", None) == custom_id:
+                    child.disabled = True
+                    break
+            try:
+                await interaction.edit_original_response(view=current_view)
+            except Exception as e:
+                logger.debug("Failed to grey out the skip button: %s", e)
+
+        # Read and written with no await between: the routine may have been
+        # removed or skipped further, from the page or the agent, while the
+        # button was greyed out above.
         user_id = controller.user_id
         current_routine = provider.get_routine(user_id, routine_id)
         if not current_routine:
@@ -316,22 +340,9 @@ class ScheduleUI(commands.Cog):
             )
             return
 
-        # The button that was just used is greyed out first, so it cannot be
-        # pressed twice -- and before the skip, whose redraw of the message
-        # (`on_schedule_change`, solved again or marked out of date as the user
-        # chose) would otherwise race this edit and could lose to it.
-        current_view = controller.last_view
-        if current_view:
-            for child in current_view.children:
-                if getattr(child, "custom_id", None) == custom_id:
-                    child.disabled = True
-                    break
-            try:
-                await interaction.edit_original_response(view=current_view)
-            except Exception as e:
-                logger.debug("Failed to grey out the skip button: %s", e)
-
-        provider.skip_routine(user_id, routine_id, resume_after_date)
+        if not provider.skip_routine(user_id, routine_id, resume_after_date):
+            await self.send_followup(interaction, f"Routine {routine_id} not found.")
+            return
         await self.send_followup(interaction, f"Routine {routine_id} skipped.")
 
     async def send_followup(self, interaction: disnake.MessageInteraction, text: str):

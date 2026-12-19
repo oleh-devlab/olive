@@ -114,6 +114,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(schedule_provider.on_schedule_change(self.redrawn.append))
         # Stands in for the engine, so no test here runs the solver.
         self.solve = mock.AsyncMock(return_value=SolvedSchedule())
+        self.update_interval = mock.Mock(return_value=600.0)
 
         app = ScheduleWebApp(
             provider=self.provider,
@@ -124,7 +125,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
             redraw=self.redrawn.append,
             static_dir=stand_in_page(Path(tmp.name) / "page"),
             get_schedule=self.solve,
-            update_interval=lambda user_id: 600.0,
+            update_interval=lambda user_id: self.update_interval(user_id),
         ).make_app()
 
         self.client = TestClient(TestServer(app))
@@ -654,8 +655,21 @@ class TestSchedule(SignedInTestCase):
                 "skipped_task_ids": [9],
                 "skipped_routines": ["Stretch: 21.10"],
                 "update_seconds": 600.0,
+                "update_exact": True,
+                "after_changes": False,
             },
         )
+
+    async def test_it_says_what_the_message_says_of_when_it_is_solved_again(self):
+        self.update_interval.return_value = 450.0
+        with (
+            mock.patch.object(self.provider, "recalculation_settings", return_value={"recalculate_on_change": True}),
+            mock.patch.object(schedule_provider, "_min_recalculate_seconds", return_value=300),
+        ):
+            body = await (await self.client.get("/api/schedule")).json()
+
+        # The loop looks every 300 s, so 450 s is kept only roughly.
+        self.assertEqual((body["update_seconds"], body["update_exact"], body["after_changes"]), (450.0, False, True))
 
     async def test_a_solve_the_data_moved_on_from_says_so(self):
         self.solve.return_value = dataclasses.replace(self.solved(), outdated=True)

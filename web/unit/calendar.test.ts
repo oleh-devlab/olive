@@ -359,4 +359,11 @@ describe("untilNextSolve", () => {
     expect(untilNextSolve({ computed_at: "2026-12-19T12:00:00+02:00", update_seconds: null }, at)).toBeNull();
     expect(untilNextSolve({ computed_at: null, update_seconds: 600 }, at)).toBeNull();
   });
+
+  test("after a read that failed, it counts from the failure, as the bot's timer does", () => {
+    const solved = { computed_at: "2026-12-19T11:00:00+02:00", update_seconds: 600 };
+    expect(untilNextSolve(solved, at, at - 60_000)).toBe(540_000 + READ_AFTER_MS);
+    expect(untilNextSolve({ ...solved, computed_at: null }, at, at)).toBe(600_000 + READ_AFTER_MS);
+    expect(untilNextSolve({ ...solved, update_seconds: null }, at, at)).toBeNull();
+  });
 });

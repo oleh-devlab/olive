@@ -288,17 +288,22 @@ export function buildAxis(
 // schedule again: the two clocks need not agree to the second.
 export const READ_AFTER_MS = 5_000;
 // The least it waits, for a read that found the timer not yet come round --
-// the bot's clock behind, or the last solve failed -- so it never reads in a tight loop.
+// the bot's clock behind -- so it never reads in a tight loop.
 export const LEAST_WAIT_MS = 60_000;
 
 // When to read the schedule again, in milliseconds from now: once the bot's
 // timer has worked it out anew, which nothing else would tell the page -- or
-// null with no timer, or no solve to count from.
+// null with no timer, or no solve to count from. A read that failed, at
+// `failedAt`, is counted from instead: the bot's timer counts from a solve
+// that failed as from one that did not, and an answer with the error has no
+// time of its own to count from.
 export function untilNextSolve(
   schedule: Pick<SolvedSchedule, "computed_at" | "update_seconds">,
   now: number,
+  failedAt: number | null = null,
 ): number | null {
-  if (!schedule.update_seconds || !schedule.computed_at) return null;
-  const due = new Date(schedule.computed_at).getTime() + schedule.update_seconds * 1000;
-  return Math.max(due + READ_AFTER_MS - now, LEAST_WAIT_MS);
+  if (!schedule.update_seconds) return null;
+  const from = failedAt ?? (schedule.computed_at ? new Date(schedule.computed_at).getTime() : null);
+  if (from === null) return null;
+  return Math.max(from + schedule.update_seconds * 1000 + READ_AFTER_MS - now, LEAST_WAIT_MS);
 }

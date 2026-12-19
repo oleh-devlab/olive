@@ -16,8 +16,8 @@ NO_ITEMS_TEXT = (
 # changes only if they chose so, and it must not take an old one for the
 # outcome of what it just changed.
 NOT_CALCULATED_TEXT = (
-    "The schedule has not been calculated since the bot started: the user has it recalculated neither on a timer "
-    "nor after changes. They can calculate it with the Refresh button under their schedule message.\n"
+    "The schedule has not been calculated since the bot started: it is not recalculated on a timer. "
+    "The user can calculate it with the Refresh button under their schedule message.\n"
 )
 OUTDATED_EMPTY_TEXT = "Nothing was planned when the schedule was last calculated.\n"
 OUTDATED_NOTE = (

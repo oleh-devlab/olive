@@ -1178,6 +1178,17 @@ def recalculation_limits() -> dict:
     return {"recalculate_every_seconds": {"min": _min_recalculate_seconds(), "max": _max_recalculate_seconds()}}
 
 
+def timer_is_exact(seconds: float) -> bool:
+    """Whether a timer comes round when it says.
+
+    The loop looks at the timers once every shortest timer, so one that is a
+    whole number of those comes round on time, and any other at the look
+    nearest to it: 450 s with looks every 300 s comes round after 300 s or
+    600 s. The header says "about" then rather than promise what it does not.
+    """
+    return seconds % _min_recalculate_seconds() == 0
+
+
 def _recalculation_setting(name: str, value: object) -> bool | int:
     """One of the settings of when a schedule is solved again on its own, as it is stored, or refused."""
     if name in ("recalculate_on_change", "recalculate_on_timer"):

@@ -76,6 +76,14 @@ export function RecalculationSettings({
 
   if (!settings || !limits) return <SettingsLoading problem={kept.problem} retry={kept.retry} />;
 
+  const timerOn = switching.recalculate_on_timer ?? settings.recalculate_on_timer;
+  // The bot looks at the timers once every shortest timer, and one that is no
+  // whole number of those comes round at the look nearest to it.
+  const looks = formatSeconds(limits.recalculate_every_seconds.min);
+  const every = `How long after the last calculation the timer works it out again, ${
+    timerOn ? "however that one came about" : "once it is on"
+  }. The bot looks at the timers every ${looks}, so a time that is not a whole number of those comes round at the nearest look.`;
+
   return (
     <>
       <Switch
@@ -87,23 +95,19 @@ export function RecalculationSettings({
       <Switch
         label="On a timer"
         hint="When the bot starts, and then every so often, so the schedule keeps starting from now. Off, it is not worked out after the bot restarts until it is asked for — or, with After changes on, until something changes."
-        checked={switching.recalculate_on_timer ?? settings.recalculate_on_timer}
+        checked={timerOn}
         onChange={(on) => flip("recalculate_on_timer", on, "Recalculating on a timer")}
       />
       <NumberSetting
         label="Every"
-        hint={
-          settings.recalculate_on_timer
-            ? "How long after the last calculation the timer works it out again, however that one came about."
-            : "How long after the last calculation the timer works it out again, once it is on."
-        }
+        hint={every}
         value={settings.recalculate_every_seconds}
         min={limits.recalculate_every_seconds.min}
         max={limits.recalculate_every_seconds.max}
         unit="s"
         onCommit={(value) => set("recalculate_every_seconds", value, "The timer")}
       />
-      <SettingsNotice notice={kept.notice} problem={kept.problem} />
+      <SettingsNotice notice={kept.notice} problem={kept.problem} retry={kept.retryRead} />
     </>
   );
 }

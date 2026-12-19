@@ -34,10 +34,11 @@ class ScheduleMessageLoop(PersonalChannelLoopCog):
     # change can be answered from the last one when nothing actually changed.
     update_event = "schedule_tick"
 
-    def __init__(self, bot):
-        super().__init__(bot)
+    async def cog_load(self):
         # The timers run only while this loop does: blacklisted, there are none
-        # to come round, whatever a user set, and the schedule says so.
+        # to come round, whatever a user set, and the schedule says so. Set as
+        # it is loaded rather than made, the same moment `update_interval`
+        # finds it (`get_cog`), so a cog made and never added runs none.
         run_timers(True)
 
     def cog_unload(self):

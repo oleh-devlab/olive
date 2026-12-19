@@ -158,6 +158,14 @@ class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
         _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=600.0)
         self.assertIn("Auto-updates every 10 min", pages[0].content)
 
+    async def test_a_timer_the_loop_keeps_only_roughly_is_said_to_be_about_that(self):
+        # The loop looks every 300 s: 450 s comes round after 300 s or 600 s.
+        with mock.patch.object(schedule_provider, "_min_recalculate_seconds", return_value=300):
+            _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=450.0)
+            self.assertIn("Auto-updates about every 7.5 min", pages[0].content)
+            _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=900.0, after_changes=True)
+            self.assertIn("Recalculated after each change and every 15 min", pages[0].content)
+
     async def test_without_the_timer_the_page_says_it_is_recalculated_when_asked(self):
         _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=None)
         self.assertIn("Recalculated when you press Refresh", pages[0].content)
@@ -228,6 +236,14 @@ class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
         cog.bot.dispatch.assert_called_once_with("schedule_tick", 11)
         self.assertEqual(asked, [(1, {"x": 1}), (2, {"x": 2})])
 
+    async def test_the_timers_run_while_the_loop_is_loaded_and_only_then(self):
+        cog = loop.ScheduleMessageLoop.__new__(loop.ScheduleMessageLoop)
+        cog.main_loop = mock.Mock()
+        with mock.patch.object(loop, "run_timers") as run:
+            await cog.cog_load()
+            cog.cog_unload()
+        self.assertEqual(run.call_args_list, [mock.call(True), mock.call(False)])
+
     def test_the_loop_ticks_for_a_user_only_when_their_timer_has_come_round(self):
         cog = loop.ScheduleMessageLoop.__new__(loop.ScheduleMessageLoop)
         with mock.patch.object(loop, "timer_due", side_effect=lambda user_id, **_: user_id == 1) as due:
@@ -281,14 +297,16 @@ class TestWhatIsNotCurrent(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pages[0].content.endswith(ui.OUTDATED_NOTE))
 
 
-class TestTheRedraw(unittest.TestCase):
+class TestTheRedraw(unittest.IsolatedAsyncioTestCase):
     """The cog redraws the message wherever the write came from: aimed at the schedule channel, where the message is."""
 
-    def setUp(self):
+    async def asyncSetUp(self):
         keep_choices_apart(self, {1: {}})
         self.bot = mock.Mock()
         self.cog = ui.ScheduleUI(self.bot)
-        self.cog.stop_listening = schedule_provider.on_schedule_change(self.cog.redraw)
+        # Listening from the moment it is loaded, as the bot loads it: the one
+        # place a write anywhere redraws the message.
+        await self.cog.cog_load()
         self.addCleanup(self.cog.cog_unload)
 
     def test_a_change_is_aimed_at_the_owner_s_schedule_channel(self):
@@ -303,6 +321,65 @@ class TestTheRedraw(unittest.TestCase):
         self.cog.cog_unload()
         schedule_provider._shown_changed(1)
         self.bot.dispatch.assert_not_called()
+
+    async def test_reloaded_it_redraws_once_a_change(self):
+        self.cog.cog_unload()
+        again = ui.ScheduleUI(self.bot)
+        await again.cog_load()
+        self.addCleanup(again.cog_unload)
+
+        schedule_provider._shown_changed(1)
+
+        self.bot.dispatch.assert_called_once()
+
+
+class TestTheSkipButton(unittest.IsolatedAsyncioTestCase):
+    """A skip button greys itself out before the skip, then reads and writes the routine with nothing in between."""
+
+    def setUp(self):
+        self.cog = ui.ScheduleUI(mock.Mock())
+        self.button = mock.Mock(custom_id="schedule_skip_7_2026-12-20", disabled=False)
+        self.controller = mock.Mock(user_id=1, last_view=mock.Mock(children=[self.button]))
+        patcher = mock.patch.dict(ui.cache.channel_states, {55: self.controller})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.order = []
+        self.interaction = mock.Mock(channel_id=55)
+        self.interaction.data.custom_id = self.button.custom_id
+        self.interaction.response.defer = mock.AsyncMock()
+        self.interaction.followup.send = mock.AsyncMock(side_effect=lambda text, **_: self.order.append(text))
+
+    async def press(self, routine, skipped=True):
+        async def grey(**_):
+            self.order.append(("greyed", self.button.disabled))
+
+        self.interaction.edit_original_response = mock.AsyncMock(side_effect=grey)
+        with (
+            mock.patch.object(ui.provider, "get_routine", side_effect=lambda *_: self.order.append("read") or routine),
+            mock.patch.object(
+                ui.provider, "skip_routine", side_effect=lambda *_: self.order.append("skip") or skipped
+            ) as skip,
+        ):
+            await self.cog.handle_skip_button(self.interaction)
+        return skip
+
+    async def test_the_button_is_greyed_out_before_the_routine_is_read_and_skipped(self):
+        skip = await self.press(mock.Mock(resume_after=None))
+
+        self.assertEqual(self.order, [("greyed", True), "read", "skip", "Routine 7 skipped."])
+        skip.assert_called_once_with(1, 7, datetime.date(2026, 12, 20))
+
+    async def test_a_routine_skipped_further_meanwhile_is_left_as_it_is(self):
+        skip = await self.press(mock.Mock(resume_after=datetime.date(2026, 12, 31)))
+
+        skip.assert_not_called()
+        self.assertEqual(self.order[-1], "Routine is already skipped until 31.12.2026.")
+
+    async def test_a_routine_removed_meanwhile_is_said_to_be_gone(self):
+        skip = await self.press(None)
+
+        skip.assert_not_called()
+        self.assertEqual(self.order[-1], "Routine 7 not found.")
 
 
 class TestTheAgentsText(unittest.IsolatedAsyncioTestCase):

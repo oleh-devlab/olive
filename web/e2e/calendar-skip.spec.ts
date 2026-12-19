@@ -42,6 +42,8 @@ async function planned(page: Page, user: User) {
         skipped_task_ids: [],
         skipped_routines: [],
         update_seconds: null,
+        update_exact: true,
+        after_changes: false,
       },
     }),
   );

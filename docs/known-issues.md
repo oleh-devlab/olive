@@ -10,7 +10,7 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 
 1. User A's agent has already changed the schedule and is waiting for the model. Meanwhile A makes a folder on the web page and files tasks into it (or changes something with `/task`). User B, on the same Discord server, posts in **their own** tasks channel. A's agent is cancelled and restores A's schedule file from the snapshot taken when it started. Everything A changed in the meantime is gone, and nothing says so.
 2. If B posts within 3 seconds of A, A's agent never even starts, and A's message gets no answer. (Only if B has agreed to the LLM's terms: without that, `on_message` returns before it reaches the debouncer.)
-3. If the agent runs out of `MAX_ITERATIONS`, it restores the start-of-run snapshot the same way. It does not check whether anything was changed on the page or by a command in the meantime. Its reply then says "your schedule remains unmodified", and the Discord message keeps showing the agent's changes until the next write or tick: unlike the cancel branch, this one does not dispatch `schedule_update`.
+3. If the agent runs out of `MAX_ITERATIONS`, it restores the start-of-run snapshot the same way. It does not check whether anything was changed on the page or by a command in the meantime. Its reply then says "your schedule remains unmodified".
 4. A change the agent only tried counts as one: a task past the limit, an edit of a task that is not there. The snapshot is then written back on cancel or at `MAX_ITERATIONS` although the agent changed nothing, with the same loss as above, and a finished answer offers an Undo for nothing.
 
 **Why:**
@@ -24,7 +24,7 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 1. Key `schedule_debouncer` by the tasks channel, as the context is: `message.channel.id`. A new message then cancels only the same user's agent, which is the conversation it continues.
 2. Revert automatically only while the file is still what the agent's last write left. Otherwise leave it as it is and tell the user the agent's changes were not undone because the schedule changed meanwhile. For that, the agent has to remember the state after each of its own writes, not only at the start.
 3. Set `schedule_modified` in `log_tool` once the tool has returned, not before it is called.
-4. After the revert at `MAX_ITERATIONS`, dispatch `schedule_update` as the cancel branch does, and say what was undone rather than that nothing changed.
+4. After the revert at `MAX_ITERATIONS`, say what was undone rather than that nothing changed.
 5. Longer term, revert only the agent's own changes rather than the whole file: both the automatic revert and the Undo button restore the whole schedule today. The provider already has what that needs: `ScheduleProvider.update` takes the item as the agent left it as `base` and refuses, with `ScheduleConflictError`, a field changed since by someone else, so each of the agent's edits can be undone as an update of its own, a create as a remove.
 
 **Until it is fixed:** don't change the schedule on the page or with commands while the agent is answering.
@@ -56,3 +56,42 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 
 **Until it is fixed:** reloading the page measures it afresh.
 
+## A timer's solve that a reader set going leaves the Discord message behind
+
+**Where:** `_answer_unasked` in `src/modules/schedule_engine.py` (a reader solves when the user's timer has come round), `timer_due` (counts from that solve), `_solve` (tells no one of a solve it keeps).
+
+**What a user sees:** the page reads the schedule again a few seconds after the user's timer is due (`untilNextSolve`), and the agent reads it whenever it is asked. When one of them gets there before the loop's tick, its read solves, and the page shows the new schedule. The Discord message does not: nothing tells it, and the loop's next tick finds the timer not due, since it counts from that solve. The message keeps the solve before, not marked out of date, for up to one more round of the timer. While the page is open this can happen round after round.
+
+**Why:** the message is redrawn only on a write (`on_schedule_change`) or on a tick the loop dispatches. A solve changes no data, so no write tells it.
+
+**What the fix should be:** have the engine tell the shown-listeners after it keeps a solve or a failure, as the provider does after a write. `ScheduleUI.redraw` would then rebuild from the kept solve, editing the message only if its text differs, and the web's own `redraw` after a forced solve could go.
+
+## A tick that comes while the message is being redrawn waits for the next tick
+
+**Where:** the `rebuilding` guard in `core/paged_message.py`.
+
+**What a user sees:** their timer comes round, but the schedule is solved one tick later than it should be -- up to `schedule_min_recalculate_seconds` late.
+
+**Why:** every write now redraws the message, so a run of writes (the agent's, say) keeps a rebuild going more of the time. A `schedule_tick` that arrives while one is in flight is dropped; the timer stays due, so the next tick tries again.
+
+**What the fix should be:** when a forced refresh meets a build in flight, remember it and run it forced once that build ends.
+
+## A failed solve hides the last schedule that worked
+
+**Where:** `_answer_unasked` in `src/modules/schedule_engine.py`, the branch over unchanged data with a `_Failure` kept.
+
+**What a user sees:** one solve runs out of time, and until the next round of their timer -- or, with the timer off, until they press Refresh -- the Discord message and the page show only the error, though the schedule worked out minutes before is still kept. If they change something meanwhile (with "after changes" off), that old schedule comes back, marked out of date: editing makes it appear and leaving the data alone keeps it hidden. And after solve A, an edit to B, a failed forced solve over B and an undo back to A, they are shown A marked out of date though it matches the data again: only the failure is checked against the data (`_unchanged_since`), not the last good solve.
+
+**Why:** over unchanged data a kept failure is the answer, so the failing solve is not run again by every reader; nothing hands back the solve before it.
+
+**What the fix should be:** answer over unchanged data with the last good schedule and a note that the last recalculation failed, and why -- the message, the page and the agent's text each saying it -- raising only when there is no good solve. Check `_unchanged_since` against the last good solve, too, before marking it out of date.
+
+## With the schedule loop not loaded, the timer is still said to run
+
+**Where:** the `/schedule_channel recalculation` reply in `src/cogs/schedule/tools.py`, `GET /api/settings` and the page's Recalculation section; `ScheduleMessageLoop.cog_unload` in `src/cogs/schedule/loop.py`.
+
+**What a user sees:** an operator has the loop blacklisted. The message's header rightly says "Recalculated when you press Refresh", but the command and the page's settings say "On a timer: every 300 s". And when the loop is unloaded while the bot runs, every header keeps saying "Auto-updates every N min" until something redraws it.
+
+**Why:** the settings say what the user chose, and nothing says the bot runs no timers; unloading the loop (`run_timers(False)`) tells no message.
+
+**What the fix should be:** say beside a timer that is on that this bot runs no timers when `update_interval` is None for it -- in the reply and, through `GET /api/settings`, on the page -- and have unloading and loading the loop tell the shown-listeners of every user with a channel.

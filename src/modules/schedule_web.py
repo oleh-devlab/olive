@@ -68,6 +68,7 @@ from modules.schedule_provider import (
     solver_setting_limits,
     task_to_dict,
     timeblock_to_dict,
+    timer_is_exact,
 )
 from modules.schedule_validators import validate_skip_routine_data
 
@@ -149,12 +150,16 @@ class ItemKind:
     edited_by_changes: bool = True
 
 
-def schedule_to_json(schedule: SolvedSchedule, update_seconds: float | None = None) -> dict:
+def schedule_to_json(
+    schedule: SolvedSchedule, update_seconds: float | None = None, after_changes: bool = False
+) -> dict:
     """A solve as the page draws it: what goes where and when, and what did not fit.
 
-    Along with it, how often the bot solves again on its own -- the Discord
-    message says so above the schedule, and so does the page -- and whether
-    the user's data changed after it, with nothing solving it again.
+    Along with it, when the bot solves again on its own -- every so often
+    (`update_exact` false when only about that often: `timer_is_exact`), after
+    each change, or neither; the Discord message says so above the schedule,
+    and so does the page -- and whether the user's data changed after it, with
+    nothing solving it again.
     """
     return {
         "computed_at": schedule.computed_at.isoformat(timespec="seconds") if schedule.computed_at else None,
@@ -177,6 +182,8 @@ def schedule_to_json(schedule: SolvedSchedule, update_seconds: float | None = No
         "skipped_task_ids": list(schedule.skipped_task_ids),
         "skipped_routines": list(schedule.skipped_routines),
         "update_seconds": update_seconds,
+        "update_exact": update_seconds is None or timer_is_exact(update_seconds),
+        "after_changes": after_changes,
     }
 
 
@@ -218,10 +225,12 @@ class ScheduleWebApp:
     """
     The routes, with everything they reach handed in.
 
-    Who may sign in and what happens after a write are the caller's to decide:
-    the cog lets in whoever has a schedule channel and redraws that channel, a
-    test passes a set and a list. So is where a solved schedule comes from: the
-    engine, unless a test hands in something that does not run the solver.
+    Who may sign in is the caller's to decide: the cog lets in whoever has a
+    schedule channel, a test passes a set. So is how the Discord message is
+    redrawn after a forced solve -- after a write the provider's
+    `on_schedule_change` redraws it, as for every writer -- and where a solved
+    schedule comes from: the engine, unless a test hands in something that
+    does not run the solver.
     """
 
     def __init__(
@@ -490,11 +499,16 @@ class ScheduleWebApp:
                 raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
         return web.json_response({"recalculation": self.provider.recalculation_settings(user_id)})
 
+    def _schedule_json(self, user_id: int, schedule: SolvedSchedule) -> dict:
+        """The solve with everything the Discord message says above it of when it is solved again."""
+        after_changes = self.provider.recalculation_settings(user_id)["recalculate_on_change"]
+        return schedule_to_json(schedule, self.update_interval(user_id), after_changes)
+
     async def schedule(self, request: web.Request) -> web.Response:
         """The last solve, or a new one if the data has changed since and the user has it recalculated after changes."""
         user_id = self._user_id(request)
         schedule = await self._solved(user_id, force=False)
-        return web.json_response(schedule_to_json(schedule, self.update_interval(user_id)))
+        return web.json_response(self._schedule_json(user_id, schedule))
 
     async def recalculate_schedule(self, request: web.Request) -> web.Response:
         """A new solve whatever the data, for a schedule that starts now rather than at the last one."""
@@ -504,7 +518,7 @@ class ScheduleWebApp:
         # The Discord message redraws from the solve just made: the engine keeps
         # it, and nothing has changed since, so that costs no second solve.
         self._redraw(user_id)
-        return web.json_response(schedule_to_json(schedule, self.update_interval(user_id)))
+        return web.json_response(self._schedule_json(user_id, schedule))
 
     async def _solved(self, user_id: int, force: bool) -> SolvedSchedule:
         try:

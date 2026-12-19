@@ -100,7 +100,7 @@ export function SolverSettings({
         options={limits.step_minutes.choices.map((minutes) => ({ value: minutes, label: `${minutes} min` }))}
         onChange={(value) => choose("step_minutes", value, "The time step")}
       />
-      <SettingsNotice notice={kept.notice} problem={kept.problem} />
+      <SettingsNotice notice={kept.notice} problem={kept.problem} retry={kept.retryRead} />
     </>
   );
 }

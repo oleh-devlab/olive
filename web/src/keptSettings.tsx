@@ -26,24 +26,34 @@ export interface SettingsRead {
   // Why reading them failed, if it did.
   problem: string | null;
   retry: () => void;
+  // Told of every change a section sent, once it is answered, taken or not:
+  // a read sent before is answered with what the server held before it, and
+  // may well be answered after it.
+  wrote: () => void;
 }
 
 export function useSettingsRead(open: boolean, fail: (error: unknown) => void): SettingsRead {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
+  // How many changes were answered: a read sent before one of them is
+  // dropped, since it may hold what the change replaced. What it would have
+  // brought from another tab is read again on the next opening.
+  const writes = useRef(0);
 
   useEffect(() => {
     if (!open) return;
     let current = true;
+    const sentAfter = writes.current;
+    const stale = () => !current || writes.current !== sentAfter;
     api<Record<string, unknown>>("GET", "/api/settings").then(
       (answer) => {
-        if (!current) return;
+        if (stale()) return;
         setData(answer);
         setProblem(null);
       },
       (error) => {
-        if (!current) return;
+        if (stale()) return;
         if (endsSession(error)) fail(error);
         else setProblem(`The settings could not be read: ${messageOf(error)}`);
       },
@@ -61,7 +71,14 @@ export function useSettingsRead(open: boolean, fail: (error: unknown) => void): 
     return () => document.removeEventListener("visibilitychange", again);
   }, [open]);
 
-  return { data, problem, retry: () => setReads((count) => count + 1) };
+  return {
+    data,
+    problem,
+    retry: () => setReads((count) => count + 1),
+    wrote: () => {
+      writes.current += 1;
+    },
+  };
 }
 
 export interface KeptSettingsOptions<S> {
@@ -104,7 +121,8 @@ export function useKeptSettings<S extends object, L>({
   // A choice refused, which no field of its own can say -- over the read it
   // was made after, like what was written; else why reading them failed.
   const [refused, setRefused] = useState<{ over: SettingsRead["data"]; text: string } | null>(null);
-  const problem = (refused && refused.over === read.data ? refused.text : null) ?? read.problem;
+  const refusal = refused && refused.over === read.data ? refused.text : null;
+  const problem = refusal ?? read.problem;
   // The read the writes are made over, for an answer that comes after a newer read.
   const readNow = useRef(read.data);
   useEffect(() => {
@@ -140,10 +158,12 @@ export function useKeptSettings<S extends object, L>({
       try {
         answer = await api<Record<string, S>>("PUT", path, { [name]: value });
       } catch (error) {
+        read.wrote();
         if (endsSession(error)) fail(error);
         else if (!shown.current) fail(error);
         throw error;
       }
+      read.wrote();
       const now = answer[key];
       const was = undo === undefined ? settingsNow.current?.[name] : undefined;
       settingsNow.current = now;
@@ -173,7 +193,9 @@ export function useKeptSettings<S extends object, L>({
     return set(name, value, what).catch(refuse);
   }
 
-  return { settings, limits, notice, problem, set, choose, retry: read.retry };
+  // Try again is for a read that failed; a refusal is answered by choosing again.
+  const retryRead = refusal === null && read.problem ? read.retry : undefined;
+  return { settings, limits, notice, problem, retryRead, set, choose, retry: read.retry };
 }
 
 // What a section shows until its settings are read: that they are being read,
@@ -193,12 +215,28 @@ export function SettingsLoading({ problem, retry }: { problem: string | null; re
 
 // What was done, and what was refused that no field can say, kept in sight at
 // the bottom of the section however far it is scrolled.
-export function SettingsNotice({ notice, problem }: { notice: Notice | null; problem: string | null }) {
+export function SettingsNotice({
+  notice,
+  problem,
+  retry,
+}: {
+  notice: Notice | null;
+  problem: string | null;
+  retry?: () => void;
+}) {
   return (
     <div className="settings-notice">
       {problem && (
         <p className="setting-error" role="alert">
           {problem}
+          {retry && (
+            <>
+              {" "}
+              <button type="button" className="link" onClick={retry}>
+                Try again
+              </button>
+            </>
+          )}
         </p>
       )}
       <p role="status" aria-live="polite">

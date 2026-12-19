@@ -244,6 +244,21 @@ test("a switch is named by its label alone, its hint what describes it", async (
   await expect(settings(page).getByRole("switch", { name: "Timer panel", exact: true })).toHaveAccessibleDescription(/Beside the calendar/);
 });
 
+// A solve with nothing in it, made at `computedAt`, which the bot's timer makes again in ten minutes.
+const solved = (computedAt: string) => ({
+  computed_at: computedAt,
+  status: "OPTIMAL",
+  solve_time: 0.1,
+  planning_days: 3,
+  items: [],
+  skipped_task_ids: [],
+  skipped_routines: [],
+  update_seconds: 600,
+  update_exact: true,
+  after_changes: false,
+  outdated: false,
+});
+
 // The answer to the schedule's read that a task's write sets going, not to one from before it.
 function readAfterWrite(page: Page): Promise<{ outdated: boolean }> {
   return new Promise((resolve) => {
@@ -375,19 +390,7 @@ test.describe("when the schedule is recalculated", () => {
     let reads = 0;
     await page.route("**/api/schedule", (route) => {
       reads += 1;
-      return route.fulfill({
-        json: {
-          computed_at: solvedAt,
-          status: "OPTIMAL",
-          solve_time: 0.1,
-          planning_days: 3,
-          items: [],
-          skipped_task_ids: [],
-          skipped_routines: [],
-          update_seconds: 600,
-          outdated: false,
-        },
-      });
+      return route.fulfill({ json: solved(solvedAt) });
     });
     await open(page);
     await expect.poll(() => reads).toBe(1);
@@ -398,6 +401,51 @@ test.describe("when the schedule is recalculated", () => {
 
     await page.clock.fastForward(20_000);
     await expect.poll(() => reads).toBe(2);
+  });
+
+  test("a timed read that failed is tried again once the bot's timer comes round anew", async ({ page }) => {
+    await page.clock.install();
+    await page.clock.resume();
+    const solvedAt = new Date().toISOString();
+    let reads = 0;
+    await page.route("**/api/schedule", (route) => {
+      reads += 1;
+      // The timer's solve ran out of time: the bot keeps the error, and counts from it.
+      if (reads === 2) {
+        return route.fulfill({ status: 503, contentType: "application/json", body: '{"error": "Out of time."}' });
+      }
+      return route.fulfill({ json: solved(solvedAt) });
+    });
+    await open(page);
+    await expect.poll(() => reads).toBe(1);
+
+    await page.clock.fastForward(610_000);
+    await expect.poll(() => reads).toBe(2);
+    // Read again, not given up on -- and counted from the failure, as the
+    // bot's timer is, rather than from the solve before it, long due by now.
+    await page.clock.fastForward(590_000);
+    // A read set going would reach the route within this, in real time.
+    await page.waitForTimeout(500);
+    expect(reads).toBe(2);
+    await page.clock.fastForward(20_000);
+    await expect.poll(() => reads).toBe(3);
+  });
+
+  test("the header says when the schedule is calculated again, and about how often", async ({ page }) => {
+    await page.route("**/api/schedule", (route) =>
+      route.fulfill({ json: { ...solved(new Date().toISOString()), update_seconds: 450, update_exact: false, after_changes: true } }),
+    );
+    await open(page);
+    await expect(page.locator("header.bar")).toContainText("recalculated after each change and about every 7 min 30 s");
+  });
+
+  test("an empty schedule the data moved on from does not ask for a first task", async ({ page }) => {
+    await page.route("**/api/schedule", (route) =>
+      route.fulfill({ json: { ...solved(new Date().toISOString()), status: "NO_DATA", outdated: true } }),
+    );
+    await open(page);
+    await expect(page.locator(".calendar-notes")).toContainText("Nothing was planned when your schedule was last calculated.");
+    await expect(page.locator(".calendar-notes")).not.toContainText("add a task");
   });
 
   test("Recalculate says why it stands out, and nothing of the kind while it calculates", async ({ page }) => {
@@ -442,6 +490,53 @@ test.describe("when the schedule is recalculated", () => {
     await expect(settings(page).getByRole("status")).toContainText("set to off");
     await expect(afterChanges).not.toBeChecked();
     expect((await stored(page)).recalculation.recalculate_on_change).toBe(false);
+  });
+
+  test("a read of the settings sent before a change but answered after it does not undo it on the page", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    const afterChanges = settings(page).getByRole("switch", { name: "After changes" });
+    await expect(afterChanges).not.toBeChecked();
+    await page.keyboard.press("Escape");
+
+    // Opened again, it reads them again -- and that read is answered last.
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/settings", async (route) => {
+      const response = await route.fetch();
+      await released;
+      await route.fulfill({ response });
+    });
+    await page.getByRole("button", { name: "Settings" }).click();
+    await afterChanges.click();
+    await expect(settings(page).getByRole("status")).toContainText("set to on");
+
+    const landed = page.waitForEvent("requestfinished", (request) => request.url().endsWith("/api/settings"));
+    release();
+    await landed;
+    await expect(afterChanges).toBeChecked();
+    expect((await stored(page)).recalculation.recalculate_on_change).toBe(true);
+  });
+
+  test("settings that could not be read again offer to try again", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    await page.keyboard.press("Escape");
+
+    await page.route("**/api/settings", (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: '{"error": "Down."}' }),
+    );
+    await page.getByRole("button", { name: "Settings" }).click();
+    const alert = settings(page).getByRole("alert");
+    await expect(alert).toContainText("The settings could not be read");
+
+    await page.unroute("**/api/settings");
+    await alert.getByRole("button", { name: "Try again" }).click();
+    await expect(settings(page).getByRole("alert")).toHaveCount(0);
   });
 
   test("a switch the server refuses goes back to what it was", async ({ page }) => {

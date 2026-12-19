@@ -90,9 +90,8 @@ TimeBlocks are strict periods of "busy time" when the user is unavailable (e.g.,
 
 
 class ConfirmUndoView(disnake.ui.View):
-    def __init__(self, bot, user_id: int, backup: dict, provider):
+    def __init__(self, user_id: int, backup: dict, provider):
         super().__init__(timeout=60)
-        self.bot = bot
         self.user_id = user_id
         self.backup = backup
         self.provider = provider
@@ -122,9 +121,8 @@ class ConfirmUndoView(disnake.ui.View):
 
 
 class UndoScheduleView(disnake.ui.View):
-    def __init__(self, bot, user_id: int, backup_data: dict, post_run_data: dict):
+    def __init__(self, user_id: int, backup_data: dict, post_run_data: dict):
         super().__init__(timeout=UNDO_TIMEOUT_SECONDS)
-        self.bot = bot
         self.user_id = user_id
         self.backup_data = backup_data
         self.post_run_data = post_run_data
@@ -140,7 +138,7 @@ class UndoScheduleView(disnake.ui.View):
         current_state = self.provider.create_backup(self.user_id)
 
         if current_state != self.post_run_data:
-            confirm_view = ConfirmUndoView(self.bot, self.user_id, self.backup_data, self.provider)
+            confirm_view = ConfirmUndoView(self.user_id, self.backup_data, self.provider)
             await interaction.response.send_message(
                 "Attention! The schedule has changed since this action was taken. Canceling it now will undo both this action and all subsequent ones. Are you sure?",
                 view=confirm_view,
@@ -296,7 +294,7 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
                     kwargs = {}
                     if tools_instance.schedule_modified:
                         post_run_data = provider.create_backup(user_id)
-                        kwargs["view"] = UndoScheduleView(bot, user_id, backup_data, post_run_data)
+                        kwargs["view"] = UndoScheduleView(user_id, backup_data, post_run_data)
 
                     await send_long_message(message.channel, text_response, **kwargs)
                     break

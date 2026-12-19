@@ -93,4 +93,10 @@ export interface SolvedSchedule {
   skipped_routines: string[];
   // How often the bot calculates it again on its own, or null when it does not.
   update_seconds: number | null;
+  // False when the bot keeps to that only roughly: it looks at the timers once
+  // every shortest timer, and one that is no whole number of those comes round
+  // at the look nearest to it.
+  update_exact: boolean;
+  // Whether it is calculated again after each change to the user's data.
+  after_changes: boolean;
 }

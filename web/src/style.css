@@ -1389,11 +1389,16 @@ dialog .settings-notice p {
   box-shadow: 0 0 0 2px var(--warn);
 }
 
-/* Forced colours drop shadows: the ring is an outline there. */
+/* Forced colours drop shadows: the ring is an outline there, dashed, so the
+   focus's own solid one still tells a focused button from one that is not. */
 @media (forced-colors: active) {
   .schedule-solve button.stale {
-    outline: 2px solid Highlight;
+    outline: 2px dashed CanvasText;
     outline-offset: 2px;
+  }
+
+  .schedule-solve button.stale:focus-visible {
+    outline: 3px solid Highlight;
   }
 }
 
