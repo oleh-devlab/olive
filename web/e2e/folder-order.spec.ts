@@ -1,5 +1,6 @@
-// The folders are put in the user's order by dragging their headings, or from
-// the keyboard with the arrows on a heading's handle. The order is kept on the
+// The folders are put in the user's order by dragging their headings with the
+// mouse, or with the arrows among a heading's buttons -- from a touch screen,
+// a keyboard or a screen reader. The order is kept on the
 // server with the user's folders, so every page they open, on any computer,
 // lists them so; a move is undone from its notice, and a refused one goes back.
 
@@ -19,6 +20,10 @@ const shown = (page: Page) =>
   );
 
 const grip = (page: Page, name: string) => heading(page, name).locator(".group-handle");
+const arrow = (page: Page, name: string, way: "up" | "down") =>
+  heading(page, name).getByRole("button", { name: `Move “${name}” ${way}` });
+// A move being written leaves its heading marked so; the next waits for it.
+const written = (page: Page, name: string) => expect(heading(page, name)).not.toHaveClass(/saving/);
 const section = (page: Page, name: string) => heading(page, name).locator("xpath=..");
 
 async function threeFolders(page: Page) {
@@ -32,13 +37,14 @@ test("a folder dragged onto the top of another goes above it, onto its bottom be
   await addTask(page, "Report", 30, "Work");
 
   await grip(page, "Garden").dragTo(heading(page, "Work"), { targetPosition: { x: 60, y: 2 } });
-  await expect(status(page)).toContainText("Folder “Garden” moved.");
+  await expect(status(page)).toContainText("Folder “Garden” moved above “Work”.");
   await expect.poll(() => shown(page)).toEqual(["Garden", "Work", "Home"]);
   expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Garden", "Work", "Home"]);
 
   // Below Work, which is taller with its task in it.
   const box = (await section(page, "Work").boundingBox())!;
   await grip(page, "Garden").dragTo(section(page, "Work"), { targetPosition: { x: 60, y: box.height - 3 } });
+  await expect(status(page)).toContainText("Folder “Garden” moved below “Work”.");
   await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Home"]);
   expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Garden", "Home"]);
 });
@@ -84,28 +90,70 @@ test("Undo puts the folder back where it was", async ({ page, user }) => {
   expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Home", "Garden"]);
 });
 
-test("from the keyboard, the arrows move a folder a place at a time and the focus goes with it", async ({ page, user }) => {
+test("from the keyboard, a heading's arrows move its folder a place at a time and keep the focus", async ({ page, user }) => {
   await threeFolders(page);
-  await grip(page, "Garden").focus();
+  await arrow(page, "Garden", "up").focus();
+  // Shown while it has the focus, though only pointing at a heading shows them otherwise.
+  await expect(arrow(page, "Garden", "up")).toHaveCSS("opacity", "1");
+  await expect(arrow(page, "Work", "up")).toHaveCSS("opacity", "0");
 
-  // A press while the last move is being written is ignored, so each waits for it.
-  const written = () => expect(grip(page, "Garden")).not.toHaveAttribute("aria-disabled");
-
-  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
   await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Home"]);
-  await expect(status(page)).toContainText("Folder “Garden” moved.");
-  await expect(grip(page, "Garden")).toBeFocused();
-  await written();
+  await expect(status(page)).toContainText("Folder “Garden” moved above “Home”.");
+  await expect(arrow(page, "Garden", "up")).toBeFocused();
+  await written(page, "Garden");
 
-  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Space");
   await expect.poll(() => shown(page)).toEqual(["Garden", "Work", "Home"]);
-  await expect(grip(page, "Garden")).toBeFocused();
-  await written();
-  // Already first: nothing further.
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowDown");
+  await expect(arrow(page, "Garden", "up")).toBeFocused();
+  await written(page, "Garden");
+  // Already first: it says so, keeps the focus, and does nothing.
+  await expect(arrow(page, "Garden", "up")).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(arrow(page, "Garden", "down")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(status(page)).toContainText("Folder “Garden” moved below “Work”.");
   await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Home"]);
+  await expect(arrow(page, "Garden", "down")).toBeFocused();
   await expect.poll(() => user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Garden", "Home"]);
+});
+
+test("on a touch screen, which cannot drag, the arrows are always there", async ({ page: signedIn, browser, context }) => {
+  await open(signedIn);
+  const phone = await browser.newContext({
+    timezoneId: "Europe/Kyiv",
+    viewport: { width: 400, height: 800 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  await phone.addCookies(await context.cookies());
+  const page = await phone.newPage();
+  await threeFolders(page);
+  await expect(arrow(page, "Home", "down")).toHaveCSS("opacity", "1");
+  await arrow(page, "Home", "down").tap();
+  await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Home"]);
+  await phone.close();
+});
+
+test("Undo puts a folder back after what was before it when what followed it is gone", async ({ page, user }) => {
+  await threeFolders(page);
+  await arrow(page, "Work", "down").click();
+  await expect.poll(() => shown(page)).toEqual(["Home", "Work", "Garden"]);
+  await written(page, "Work");
+  // Undo would put it back before Home, which another tab has deleted meanwhile.
+  user.change((data) => {
+    data.folders = data.folders!.filter((folder) => folder.name !== "Home");
+  });
+  await newFolder(page, "Study");
+  await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Study"]);
+  await arrow(page, "Study", "up").click();
+  await expect.poll(() => shown(page)).toEqual(["Work", "Study", "Garden"]);
+  await written(page, "Study");
+
+  await status(page).getByRole("button", { name: "Undo" }).click();
+  await expect(status(page)).toContainText("Folder “Study” is back in its place.");
+  await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Study"]);
 });
 
 test("a folder placed before one deleted meanwhile goes back where it was", async ({ page, user }) => {
@@ -129,7 +177,7 @@ test("a folder dropped below another goes right after it, whatever followed it m
 
   const box = (await section(page, "Work").boundingBox())!;
   await grip(page, "Garden").dragTo(section(page, "Work"), { targetPosition: { x: 60, y: box.height - 3 } });
-  await expect(status(page)).toContainText("Folder “Garden” moved.");
+  await expect(status(page)).toContainText("Folder “Garden” moved below “Work”.");
   await expect.poll(() => shown(page)).toEqual(["Work", "Garden"]);
   expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Garden"]);
 });
@@ -138,7 +186,8 @@ test("folders are not put in order while searching, which shows only some of the
   await threeFolders(page);
   await page.getByRole("searchbox", { name: "Search tasks and folders" }).fill("Garden");
   await expect(grip(page, "Garden")).not.toHaveAttribute("draggable", "true");
-  await expect(grip(page, "Garden")).not.toHaveAttribute("tabindex");
+  await expect(arrow(page, "Garden", "up")).toHaveAttribute("aria-disabled", "true");
+  await expect(arrow(page, "Garden", "up")).toHaveAttribute("title", "Folders are not put in order while searching");
   await page.getByRole("searchbox", { name: "Search tasks and folders" }).fill("");
   await expect(grip(page, "Garden")).toHaveAttribute("draggable", "true");
 });

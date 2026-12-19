@@ -130,10 +130,38 @@ export function placed<G extends Item>(groups: G[], id: number, at: Placement): 
   return moving && index >= 0 ? [...rest.slice(0, index), moving, ...rest.slice(index)] : groups;
 }
 
-// What a group is just before now: the next one, or null for last.
-export function nextOf(groups: Item[], id: number): number | null {
+// Where a group is now, said by both its neighbours: either may be gone by
+// the time it is put back there.
+export interface Beside {
+  prev: number | null;
+  next: number | null;
+}
+
+export function besideOf(groups: Item[], id: number): Beside {
   const index = groups.findIndex((group) => group.id === id);
-  return index >= 0 ? (groups[index + 1]?.id ?? null) : null;
+  if (index < 0) return { prev: null, next: null };
+  return { prev: groups[index - 1]?.id ?? null, next: groups[index + 1]?.id ?? null };
+}
+
+// Where a group put back where it `was` goes, among the groups as they are
+// now: before the one that followed it, or, gone since, after the one before
+// it; first or last if it was. Undefined when both it was between are gone,
+// and nothing says where that was.
+export function backTo(groups: Item[], id: number, was: Beside): Placement | undefined {
+  const there = (other: number) => other !== id && groups.some((group) => group.id === other);
+  if (was.next === null) return { before: null };
+  if (there(was.next)) return { before: was.next };
+  if (was.prev === null) return { before: groups.find((group) => group.id !== id)?.id ?? null };
+  if (there(was.prev)) return { after: was.prev };
+  return undefined;
+}
+
+// Where a group went, as its notice says it: by the group it is beside.
+export function movedTo(groups: Item[], at: Placement): string {
+  const beside = "after" in at ? at.after : at.before;
+  if (beside === null) return " to the end";
+  const name = groups.find((group) => group.id === beside)?.name;
+  return name === undefined ? "" : `${"after" in at ? " below" : " above"} “${name}”`;
 }
 
 // Where `at` leaves the groups' order as it is: nothing to send.
@@ -150,9 +178,9 @@ export function dropAt(groups: Item[], id: number, onto: number | null, after: b
   return stays(groups, id, at) ? undefined : at;
 }
 
-// Where a group moved one place up (-1) or down (1) goes: before the one
-// above it, or after the one below it. Undefined at either end, where it
-// stays.
+// Where a group moved one place up (-1) or down (1) goes, by its arrows:
+// before the one above it, or after the one below it. Undefined at either
+// end, where it stays.
 export function stepAt(groups: Item[], id: number, step: -1 | 1): Placement | undefined {
   const index = groups.findIndex((group) => group.id === id);
   if (index < 0) return undefined;

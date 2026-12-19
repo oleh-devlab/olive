@@ -15,7 +15,9 @@ import {
   dropAt,
   groupOf,
   listedGroup,
-  nextOf,
+  backTo,
+  besideOf,
+  movedTo,
   placed,
   settleGroup,
   stepAt,
@@ -25,6 +27,7 @@ import {
   type Folded,
   type Context,
   type Draft,
+  type Beside,
   type Grouping,
   type Placement,
   type Row,
@@ -32,7 +35,7 @@ import {
 } from "./columns";
 import { changesOf, clashOf, clashedColumns, draftOf, readRow, rebase, rebaseQuietly, same } from "./edits";
 import { matchesAll, searchWords } from "./search";
-import { Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
+import { ArrowDown, ArrowUp, Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
 // Asks the table to read its items again, after something outside it changed
@@ -521,30 +524,43 @@ export function Table<T extends Item>({
   // read earlier, could put back a group deleted since.
   // The order is kept on the server with the user's data, so every page they
   // open shows it. It goes there at once, and back with the listing if the
-  // server refuses; the notice offers to put it back where it was, which
-  // offers nothing further. `focus` takes the focus along with it, for a
-  // group moved from the keyboard.
-  async function place(group: Item, at: Placement, undoable: boolean, focus = false) {
+  // server refuses; the notice says where it went and offers to put it back
+  // where it was (`where` its neighbours then), which offers nothing further. `focus` names what takes the
+  // focus once it is drawn there, for a group moved from the keyboard.
+  async function place(group: Item, where: Placement | Beside, undoable: boolean, focus?: string) {
     const endpoint = grouping?.endpoint;
     if (!endpoint) return;
-    const from = nextOf(groups, group.id);
+    const was = besideOf(groups, group.id);
     await write(`group-${group.id}`, async () => {
-      setGroups((current) => placed(current, group.id, at));
+      let at: Placement | undefined;
+      if ("prev" in where) {
+        // Put back where it was, among the groups as they are now -- read
+        // again, since another tab may have deleted what it was beside --
+        // rather than as they were when Undo was offered.
+        at = backTo((await load())?.groups ?? groups, group.id, where);
+        if (!at) {
+          notify(`${grouping.noun} “${group.name}” stays where it is: what it was between is gone.`);
+          return;
+        }
+      } else {
+        at = where;
+      }
+      const to = at;
+      setGroups((current) => placed(current, group.id, to));
       if (focus) {
         // Once it is drawn in its new place, which may have taken it out of the page and back.
-        window.requestAnimationFrame(() =>
-          document.querySelector<HTMLElement>(`[data-group-handle="${config.id}-${group.id}"]`)?.focus(),
-        );
+        window.requestAnimationFrame(() => document.querySelector<HTMLElement>(focus)?.focus());
       }
       try {
-        await api("PUT", `${endpoint}/${group.id}/place`, at);
+        await api("PUT", `${endpoint}/${group.id}/place`, to);
       } catch (error) {
         await load().catch(() => undefined);
         throw error;
       }
-      await load();
-      const what = `${grouping.noun} “${group.name}”`;
-      if (undoable) notify(`${what} moved.`, () => void place(group, { before: from }, false));
+      const now = (await load())?.groups ?? [];
+      // As it is called now: renamed meanwhile, say, in another tab.
+      const what = `${grouping.noun} “${now.find((other) => other.id === group.id)?.name ?? group.name}”`;
+      if (undoable) notify(`${what} moved${movedTo(now, to)}.`, () => void place(group, was, false));
       else notify(`${what} is back in its place.`);
     });
   }
@@ -707,12 +723,11 @@ export function Table<T extends Item>({
   // Rows go from group to group by dragging, with the mouse; the group
   // picker in an edited row is the way from a keyboard or a touch screen.
   const movable = byGroup && saving === null;
-  // Groups are put in order by dragging their headings, or from the keyboard
-  // with the arrows on a heading's handle -- not while searching, which lists
-  // only some of them, so a place among those shown is not one among all.
+  // Groups are put in order by dragging their headings, or with the arrows
+  // among a heading's buttons -- not while searching, which lists only some
+  // of them, so a place among those shown is not one among all.
   const canOrder = byGroup && Boolean(grouping?.endpoint) && searchWords(query).length === 0;
-  // Dragged only while nothing is being written; a heading's handle keeps
-  // the focus meanwhile, so a second arrow pressed too soon is only ignored.
+  // Dragged only while nothing is being written.
   const orderable = canOrder && saving === null;
   const sectionOf = (item: T): number | null => (grouping ? listedGroup(grouping, item, groups) : null);
   const placeOf = (item: T): Place => {
@@ -761,29 +776,13 @@ export function Table<T extends Item>({
             // There while it cannot be moved too, so the heading does not shift with every save.
             <span
               className="handle group-handle"
-              data-group-handle={`${config.id}-${group.id}`}
               draggable={orderable}
-              tabIndex={canOrder ? 0 : undefined}
-              role={canOrder ? "button" : undefined}
-              aria-keyshortcuts={canOrder ? "ArrowUp ArrowDown" : undefined}
-              // Short: it is part of the heading every cell of the group is announced with.
-              aria-label={canOrder ? `Move “${group.name}”` : undefined}
-              aria-describedby={canOrder ? `${config.id}-group-handle-hint` : undefined}
-              aria-disabled={canOrder && saving !== null ? true : undefined}
-              title={canOrder ? `Drag to put “${group.name}” elsewhere among the ${groupNoun}s, or press ↑ ↓` : undefined}
+              // The mouse's way; the arrows beside the heading's buttons are
+              // every other's, a screen reader's included.
+              aria-hidden
+              title={canOrder ? `Drag to put “${group.name}” elsewhere among the ${groupNoun}s` : undefined}
               onDragStart={orderable ? (event) => startGroupDrag(event, group) : undefined}
               onDragEnd={orderable ? endGroupDrag : undefined}
-              onKeyDown={
-                canOrder
-                  ? (event) => {
-                      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                      event.preventDefault();
-                      if (saving !== null) return;
-                      const at = stepAt(groups, group.id, event.key === "ArrowUp" ? -1 : 1);
-                      if (at !== undefined) void place(group, at, true, true);
-                    }
-                  : undefined
-              }
             >
               <Grip />
             </span>
@@ -807,12 +806,52 @@ export function Table<T extends Item>({
           {list.length > 0 && grouping?.summary && <span className="group-summary">{grouping.summary(list)}</span>}
         </th>
         <td className="actions">
+          {group && grouping?.endpoint && moveButton(group, -1)}
+          {group && grouping?.endpoint && moveButton(group, 1)}
           {group && !atLimit && (
             <Button icon={<Plus />} title={`Add a ${noun.toLowerCase()} to “${group.name}”`} onClick={() => addTo(group)} />
           )}
           {group && groupActions?.(group, list)}
         </td>
       </tr>
+    );
+  }
+
+  // A group moved a place up or down: the way to put the groups in order
+  // from a touch screen, which cannot drag, and from a keyboard or a screen
+  // reader. The focus stays on the button pressed, which goes with its group.
+  // Pressed while a move is written, it does nothing: that move's heading
+  // says it is being saved. (Two calls rather than a map over the two: the
+  // React Compiler takes a handler made in a map's callback for one run
+  // while rendering, and the write it starts touches a ref.)
+  const moveName = (group: Item, step: -1 | 1) => `${config.id}-${group.id}-${step < 0 ? "up" : "down"}`;
+
+  function moveBy(group: Item, step: -1 | 1) {
+    const at = canOrder ? stepAt(groups, group.id, step) : undefined;
+    if (at !== undefined && saving === null) void place(group, at, true, `[data-group-move="${moveName(group, step)}"]`);
+  }
+
+  function moveButton(group: Item, step: -1 | 1) {
+    const up = step < 0;
+    const at = canOrder ? stepAt(groups, group.id, step) : undefined;
+    const title = !canOrder
+      ? `${grouping?.noun}s are not put in order while searching`
+      : at === undefined
+        ? `“${group.name}” is already ${up ? "first" : "last"}`
+        : `Move “${group.name}” ${up ? "up" : "down"}`;
+    return (
+      <button
+        type="button"
+        className="ghost group-move"
+        data-group-move={moveName(group, step)}
+        aria-label={`Move “${group.name}” ${up ? "up" : "down"}`}
+        title={title}
+        // Not `disabled`, which would drop the focus of one just moved to an end.
+        aria-disabled={at === undefined || undefined}
+        onClick={() => moveBy(group, step)}
+      >
+        {up ? <ArrowUp /> : <ArrowDown />}
+      </button>
     );
   }
 
@@ -947,11 +986,6 @@ export function Table<T extends Item>({
   return (
     <>
       <div className="table-wrap">
-        {canOrder && (
-          <span id={`${config.id}-group-handle-hint`} hidden>
-            Drag, or press the up or down arrow.
-          </span>
-        )}
         <table id={`table-${config.id}`}>
           <thead>
             <tr>

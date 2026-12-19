@@ -64,6 +64,21 @@ export const ChevronsUpDown = () => (
   </Icon>
 );
 
+// A folder moved a place up or down.
+export const ArrowUp = () => (
+  <Icon>
+    <path d="m5 12 7-7 7 7" />
+    <path d="M12 19V5" />
+  </Icon>
+);
+
+export const ArrowDown = () => (
+  <Icon>
+    <path d="M12 5v14" />
+    <path d="m19 12-7 7-7-7" />
+  </Icon>
+);
+
 // What a row is dragged by: two columns of dots.
 export const Grip = () => (
   <Icon className="grip">

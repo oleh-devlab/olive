@@ -808,22 +808,43 @@ tbody.drop-target tr.group-head th {
   box-shadow: inset 3px 0 var(--accent);
 }
 
-/* A group's heading has a handle of its own, the grip alone, to put the
-   group elsewhere among the others; it shows as a row's does, and while it
-   has the focus, since it is moved from the keyboard too. */
+/* A group's heading has a handle of its own, the grip alone, to drag the
+   group elsewhere among the others; it shows as a row's does. */
 .group-handle {
   vertical-align: middle;
   margin-right: 2px;
-  border-radius: 3px;
 }
 
-.group-handle:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
+/* Its arrows, among the heading's buttons, are every other way to move it:
+   always there on a touch screen, which cannot drag; with a mouse, shown as
+   the grip is, on the heading pointed at, or while one has the focus. They
+   keep their room while hidden, or the column would change width with them. */
+@media (hover: hover) {
+  tr.group-head .group-move {
+    opacity: 0;
+  }
+
+  tr.group-head:hover .group-move,
+  tr.group-head:focus-within .group-move {
+    opacity: 1;
+  }
 }
 
-.group-handle:focus-visible .icon.grip {
-  opacity: 0.8;
+tr.group-head .group-move[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+tr.group-head .group-move[aria-disabled="true"]:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+@media (hover: hover) {
+  tr.group-head:not(:hover, :focus-within) .group-move[aria-disabled="true"] {
+    opacity: 0;
+  }
 }
 
 tbody.dragging > tr {

@@ -3,7 +3,9 @@ import { describe, expect, test } from "vitest";
 import {
   dropAt,
   listedGroup,
-  nextOf,
+  backTo,
+  besideOf,
+  movedTo,
   placed,
   sectionIds,
   settleGroup,
@@ -79,10 +81,32 @@ describe("the order of the groups", () => {
     expect(placed(four, 3, { after: 9 })).toBe(four);
   });
 
-  test("what a group is just before now", () => {
-    expect(nextOf(four, 3)).toBe(4);
-    expect(nextOf(four, 6)).toBeNull();
-    expect(nextOf(four, 9)).toBeNull();
+  test("what a group is between now", () => {
+    expect(besideOf(four, 3)).toEqual({ prev: null, next: 4 });
+    expect(besideOf(four, 5)).toEqual({ prev: 4, next: 6 });
+    expect(besideOf(four, 6)).toEqual({ prev: 5, next: null });
+    expect(besideOf(four, 9)).toEqual({ prev: null, next: null });
+  });
+
+  test("put back before what followed it, or after what went before it if that is gone", () => {
+    const moved = placed(four, 4, { before: null });
+    expect(backTo(moved, 4, { prev: 3, next: 5 })).toEqual({ before: 5 });
+    expect(names(placed(moved, 4, backTo(moved, 4, { prev: 3, next: 5 })!))).toEqual(names(four));
+    const garden = moved.filter((group) => group.id !== 5);
+    expect(backTo(garden, 4, { prev: 3, next: 5 })).toEqual({ after: 3 });
+    // Last, or first, it was: so again, whatever is there now.
+    expect(backTo(garden, 6, { prev: 5, next: null })).toEqual({ before: null });
+    expect(backTo(garden, 4, { prev: null, next: 5 })).toEqual({ before: 3 });
+    expect(backTo([{ id: 4, name: "Home" }], 4, { prev: null, next: 5 })).toEqual({ before: null });
+    // Both it was between gone: nothing says where that was.
+    expect(backTo(garden.filter((group) => group.id !== 3), 4, { prev: 3, next: 5 })).toBeUndefined();
+  });
+
+  test("where a group went, as its notice says it", () => {
+    expect(movedTo(four, { before: 4 })).toBe(" above “Home”");
+    expect(movedTo(four, { after: 5 })).toBe(" below “Garden”");
+    expect(movedTo(four, { before: null })).toBe(" to the end");
+    expect(movedTo(four, { after: 9 })).toBe("");
   });
 
   test("dropped on a section's upper half it goes before its group, on its lower half after it", () => {
