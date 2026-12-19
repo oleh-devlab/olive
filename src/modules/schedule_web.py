@@ -608,12 +608,14 @@ class ScheduleWebApp:
         return web.json_response(task_to_dict(task))
 
     async def place_folder(self, request: web.Request) -> web.Response:
-        """A folder put just before another (`before`), or last (null); the folders in their order now.
+        """A folder put just before another (`before`), just after one (`after`), or last (`before`: null).
 
         The order is the user's, kept with their folders, so every page they
         open shows it. Said as where the folder goes rather than as the whole
         order, which, read earlier, would put back or leave out a folder
-        deleted or made meanwhile.
+        deleted or made meanwhile; and beside the folder it was dropped on,
+        whichever side, since that is the one the user aimed at.
+        The folders in their order now.
         """
         user_id = self._user_id(request)
         folder_id = int(request.match_info["item_id"])
@@ -621,9 +623,17 @@ class ScheduleWebApp:
 
         with _as_http_errors():
             body = _object(body)
-            if "before" not in body:
-                raise ScheduleValidationError("'before' is required: a folder's id, or null for last.")
-            folders = self.provider.place_folder(user_id, folder_id, _whole_number(body, "before"))
+            if ("before" in body) == ("after" in body):
+                raise ScheduleValidationError(
+                    "Either 'before' (a folder's id, or null for last) or 'after' (a folder's id) is required."
+                )
+            if "after" in body:
+                after = _whole_number(body, "after")
+                if after is None:
+                    raise ScheduleValidationError("'after' must be a folder's id.")
+                folders = self.provider.place_folder(user_id, folder_id, after=after)
+            else:
+                folders = self.provider.place_folder(user_id, folder_id, before=_whole_number(body, "before"))
 
         self._changed(user_id)
         return web.json_response({"folders": [folder_to_dict(f) for f in folders]})

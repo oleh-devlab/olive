@@ -88,14 +88,19 @@ test("from the keyboard, the arrows move a folder a place at a time and the focu
   await threeFolders(page);
   await grip(page, "Garden").focus();
 
+  // A press while the last move is being written is ignored, so each waits for it.
+  const written = () => expect(grip(page, "Garden")).not.toHaveAttribute("aria-disabled");
+
   await page.keyboard.press("ArrowUp");
   await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Home"]);
   await expect(status(page)).toContainText("Folder “Garden” moved.");
   await expect(grip(page, "Garden")).toBeFocused();
+  await written();
 
   await page.keyboard.press("ArrowUp");
   await expect.poll(() => shown(page)).toEqual(["Garden", "Work", "Home"]);
   await expect(grip(page, "Garden")).toBeFocused();
+  await written();
   // Already first: nothing further.
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowDown");
@@ -113,6 +118,20 @@ test("a folder placed before one deleted meanwhile goes back where it was", asyn
   await grip(page, "Garden").dragTo(heading(page, "Work"), { targetPosition: { x: 60, y: 2 } });
   await expect(status(page)).toContainText("does not exist");
   await expect.poll(() => shown(page)).toEqual(["Home", "Garden"]);
+});
+
+test("a folder dropped below another goes right after it, whatever followed it meanwhile", async ({ page, user }) => {
+  await threeFolders(page);
+  // Another tab deleted Home, which this page still shows after Work.
+  user.change((data) => {
+    data.folders = data.folders!.filter((folder) => folder.name !== "Home");
+  });
+
+  const box = (await section(page, "Work").boundingBox())!;
+  await grip(page, "Garden").dragTo(section(page, "Work"), { targetPosition: { x: 60, y: box.height - 3 } });
+  await expect(status(page)).toContainText("Folder “Garden” moved.");
+  await expect.poll(() => shown(page)).toEqual(["Work", "Garden"]);
+  expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Garden"]);
 });
 
 test("folders are not put in order while searching, which shows only some of them", async ({ page }) => {

@@ -112,13 +112,22 @@ export interface Grouping<T> {
   endpoint?: string;
 }
 
-// The groups with one put just before another, or last for null -- as the
-// server puts it, so the page can show it there before the server answers.
-export function placed<G extends Item>(groups: G[], id: number, before: number | null): G[] {
+// Where a group goes among the others: just before one (last for null), or
+// just after one -- beside the group it was dropped on, whichever side,
+// since that is the one the user aimed at, wherever the others are by the
+// time the server has it.
+export type Placement = { before: number | null } | { after: number };
+
+// The groups with one put where `at` says -- as the server puts it, so the
+// page can show it there before the server answers. Unchanged beside a group
+// that is not there.
+export function placed<G extends Item>(groups: G[], id: number, at: Placement): G[] {
   const moving = groups.find((group) => group.id === id);
   const rest = groups.filter((group) => group.id !== id);
-  const at = before === null ? rest.length : rest.findIndex((group) => group.id === before);
-  return moving && at >= 0 ? [...rest.slice(0, at), moving, ...rest.slice(at)] : groups;
+  const beside = "after" in at ? at.after : at.before;
+  const found = rest.findIndex((group) => group.id === beside);
+  const index = beside === null ? rest.length : found < 0 ? -1 : found + ("after" in at ? 1 : 0);
+  return moving && index >= 0 ? [...rest.slice(0, index), moving, ...rest.slice(index)] : groups;
 }
 
 // What a group is just before now: the next one, or null for last.
@@ -127,25 +136,28 @@ export function nextOf(groups: Item[], id: number): number | null {
   return index >= 0 ? (groups[index + 1]?.id ?? null) : null;
 }
 
-// What a group dropped on a section goes before: that section's group, or,
-// dropped on its lower half, the one after it; none's section is last.
-// Undefined where it would stay where it is, so nothing is sent.
-export function dropBefore(groups: Item[], id: number, onto: number | null, after: boolean): number | null | undefined {
-  if (onto === id) return undefined;
-  const rest = groups.filter((group) => group.id !== id);
-  const index = onto === null ? -1 : rest.findIndex((group) => group.id === onto);
-  if (onto !== null && index < 0) return undefined;
-  const before = onto === null ? null : after ? (rest[index + 1]?.id ?? null) : onto;
-  return before === nextOf(groups, id) ? undefined : before;
+// Where `at` leaves the groups' order as it is: nothing to send.
+function stays(groups: Item[], id: number, at: Placement): boolean {
+  const order = placed(groups, id, at);
+  return order === groups || order.every((group, index) => group.id === groups[index].id);
 }
 
-// What a group moved one place up (-1) or down (1) goes before; undefined at
-// either end, where it stays.
-export function stepBefore(groups: Item[], id: number, step: -1 | 1): number | null | undefined {
+// Where a group dropped on a section goes: before that section's group, or,
+// dropped on its lower half, after it; none's section is last. Undefined
+// where it would stay where it is, so nothing is sent.
+export function dropAt(groups: Item[], id: number, onto: number | null, after: boolean): Placement | undefined {
+  const at: Placement = onto === null ? { before: null } : after ? { after: onto } : { before: onto };
+  return stays(groups, id, at) ? undefined : at;
+}
+
+// Where a group moved one place up (-1) or down (1) goes: before the one
+// above it, or after the one below it. Undefined at either end, where it
+// stays.
+export function stepAt(groups: Item[], id: number, step: -1 | 1): Placement | undefined {
   const index = groups.findIndex((group) => group.id === id);
   if (index < 0) return undefined;
-  if (step < 0) return index > 0 ? groups[index - 1].id : undefined;
-  return index < groups.length - 1 ? (groups[index + 2]?.id ?? null) : undefined;
+  if (step < 0) return index > 0 ? { before: groups[index - 1].id } : undefined;
+  return index < groups.length - 1 ? { after: groups[index + 1].id } : undefined;
 }
 
 export function groupOf<T>(grouping: Grouping<T>, item: T): number | null {

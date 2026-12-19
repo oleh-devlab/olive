@@ -409,41 +409,63 @@ class TestFolders(ProviderTestCase):
         work, home, garden = self.folder("Work"), self.folder("Home"), self.folder("Garden")
         self.assertEqual(self.order(), ["Work", "Home", "Garden"])
 
-        placed = self.provider.place_folder(USER, garden, work)
+        placed = self.provider.place_folder(USER, garden, before=work)
         self.assertEqual([f.name for f in placed], ["Garden", "Work", "Home"])
         self.assertEqual(self.order(), ["Garden", "Work", "Home"])
 
-        self.provider.place_folder(USER, garden, None)
+        self.provider.place_folder(USER, garden)
         self.assertEqual(self.order(), ["Work", "Home", "Garden"])
-        self.provider.place_folder(USER, work, garden)
+        self.provider.place_folder(USER, work, before=garden)
         self.assertEqual(self.order(), ["Home", "Work", "Garden"])
+        self.provider.place_folder(USER, garden, after=home)
+        self.assertEqual(self.order(), ["Home", "Garden", "Work"])
+        self.provider.place_folder(USER, home, after=work)
+        self.assertEqual(self.order(), ["Garden", "Work", "Home"])
         # A new folder goes last, wherever the others were put.
         self.folder("Study")
+        self.assertEqual(self.order(), ["Garden", "Work", "Home", "Study"])
+        self.assertEqual(garden, self.provider.list_folders(USER)[0].id)
+
+    def test_a_folder_placed_after_one_goes_right_after_it_whatever_followed_it(self):
+        # Dropped below Work on a page that showed Home after it: Home has
+        # moved since in another tab, and Study was made there.
+        work, home, garden = self.folder("Work"), self.folder("Home"), self.folder("Garden")
+        self.provider.place_folder(USER, home, before=work)
+        self.folder("Study")
+        self.provider.place_folder(USER, garden, after=work)
         self.assertEqual(self.order(), ["Home", "Work", "Garden", "Study"])
-        self.assertEqual(home, self.provider.list_folders(USER)[0].id)
 
     def test_a_folder_already_in_its_place_writes_nothing(self):
         work, home = self.folder("Work"), self.folder("Home")
         with mock.patch.object(self.provider, "_save_data") as save:
-            self.provider.place_folder(USER, work, home)
-            self.provider.place_folder(USER, home, None)
+            self.provider.place_folder(USER, work, before=home)
+            self.provider.place_folder(USER, home, after=work)
+            self.provider.place_folder(USER, home)
         save.assert_not_called()
 
     def test_placing_a_folder_changes_nothing_a_solve_reads(self):
         work, home = self.folder("Work"), self.folder("Home")
         revision = schedule_provider.data_revision(USER)
-        self.provider.place_folder(USER, home, work)
+        self.provider.place_folder(USER, home, before=work)
         self.assertEqual(schedule_provider.data_revision(USER), revision)
 
     def test_a_folder_is_placed_only_among_folders_that_are_there(self):
         work = self.folder("Work")
-        self.folder("Home")
+        home = self.folder("Home")
         with self.assertRaises(ScheduleItemNotFoundError):
-            self.provider.place_folder(USER, 99, None)
+            self.provider.place_folder(USER, 99)
         # Gone meanwhile, say: there is no telling where the user meant it.
-        for before in (99, work, True, "1"):
-            with self.subTest(before=before), self.assertRaises(ScheduleValidationError):
-                self.provider.place_folder(USER, work, before)
+        # Home is moved, so that `True`, which equals Work's id 1, gets past
+        # being the folder itself to the check that it is a folder's id at all.
+        for beside in (99, True, "1", 1.0):
+            for side in ("before", "after"):
+                with self.subTest(beside=beside, side=side), self.assertRaises(ScheduleValidationError):
+                    self.provider.place_folder(USER, home, **{side: beside})
+        for side in ("before", "after"):
+            with self.subTest(side=side), self.assertRaises(ScheduleValidationError):
+                self.provider.place_folder(USER, work, **{side: work})
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.place_folder(USER, home, before=work, after=work)
         self.assertEqual(self.order(), ["Work", "Home"])
 
     def test_a_task_stored_before_there_were_folders_is_in_none(self):

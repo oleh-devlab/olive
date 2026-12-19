@@ -12,13 +12,13 @@ import {
 
 import { api } from "./api";
 import {
-  dropBefore,
+  dropAt,
   groupOf,
   listedGroup,
   nextOf,
   placed,
   settleGroup,
-  stepBefore,
+  stepAt,
   shownText,
   unseenGroup,
   type Column,
@@ -26,6 +26,7 @@ import {
   type Context,
   type Draft,
   type Grouping,
+  type Placement,
   type Row,
   type Shown,
 } from "./columns";
@@ -515,20 +516,20 @@ export function Table<T extends Item>({
     });
   }
 
-  // Puts a group among the others, just before `before` (last for null), and
-  // nothing else of it or of them: said as where it goes rather than as the
-  // whole order, which, read earlier, could put back a group deleted since.
+  // Puts a group among the others where `at` says, and nothing else of it or
+  // of them: said as where it goes rather than as the whole order, which,
+  // read earlier, could put back a group deleted since.
   // The order is kept on the server with the user's data, so every page they
   // open shows it. It goes there at once, and back with the listing if the
   // server refuses; the notice offers to put it back where it was, which
   // offers nothing further. `focus` takes the focus along with it, for a
   // group moved from the keyboard.
-  async function place(group: Item, before: number | null, undoable: boolean, focus = false) {
+  async function place(group: Item, at: Placement, undoable: boolean, focus = false) {
     const endpoint = grouping?.endpoint;
     if (!endpoint) return;
     const from = nextOf(groups, group.id);
     await write(`group-${group.id}`, async () => {
-      setGroups((current) => placed(current, group.id, before));
+      setGroups((current) => placed(current, group.id, at));
       if (focus) {
         // Once it is drawn in its new place, which may have taken it out of the page and back.
         window.requestAnimationFrame(() =>
@@ -536,14 +537,14 @@ export function Table<T extends Item>({
         );
       }
       try {
-        await api("PUT", `${endpoint}/${group.id}/place`, { before });
+        await api("PUT", `${endpoint}/${group.id}/place`, at);
       } catch (error) {
         await load().catch(() => undefined);
         throw error;
       }
       await load();
       const what = `${grouping.noun} “${group.name}”`;
-      if (undoable) notify(`${what} moved.`, () => void place(group, from, false));
+      if (undoable) notify(`${what} moved.`, () => void place(group, { before: from }, false));
       else notify(`${what} is back in its place.`);
     });
   }
@@ -765,7 +766,10 @@ export function Table<T extends Item>({
               tabIndex={canOrder ? 0 : undefined}
               role={canOrder ? "button" : undefined}
               aria-keyshortcuts={canOrder ? "ArrowUp ArrowDown" : undefined}
-              aria-label={canOrder ? `Move “${group.name}”: drag, or press the up or down arrow` : undefined}
+              // Short: it is part of the heading every cell of the group is announced with.
+              aria-label={canOrder ? `Move “${group.name}”` : undefined}
+              aria-describedby={canOrder ? `${config.id}-group-handle-hint` : undefined}
+              aria-disabled={canOrder && saving !== null ? true : undefined}
               title={canOrder ? `Drag to put “${group.name}” elsewhere among the ${groupNoun}s, or press ↑ ↓` : undefined}
               onDragStart={orderable ? (event) => startGroupDrag(event, group) : undefined}
               onDragEnd={orderable ? endGroupDrag : undefined}
@@ -775,8 +779,8 @@ export function Table<T extends Item>({
                       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
                       event.preventDefault();
                       if (saving !== null) return;
-                      const before = stepBefore(groups, group.id, event.key === "ArrowUp" ? -1 : 1);
-                      if (before !== undefined) void place(group, before, true, true);
+                      const at = stepAt(groups, group.id, event.key === "ArrowUp" ? -1 : 1);
+                      if (at !== undefined) void place(group, at, true, true);
                     }
                   : undefined
               }
@@ -850,8 +854,7 @@ export function Table<T extends Item>({
     return sections.map((section) => {
       const accepts = dragged !== null && sectionOf(dragged) !== section.id;
       // A group dragged among the others: where it would go, over this section.
-      const groupBefore = (after: boolean) =>
-        draggedGroup ? dropBefore(groups, draggedGroup.id, section.id, after) : undefined;
+      const groupAt = (after: boolean) => (draggedGroup ? dropAt(groups, draggedGroup.id, section.id, after) : undefined);
       const aim = (event: DragEvent<HTMLElement>) => {
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
@@ -860,7 +863,7 @@ export function Table<T extends Item>({
         if (overGroup?.id !== section.id || overGroup.after !== after) setOverGroup({ id: section.id, after });
       };
       const aimed = draggedGroup && overGroup?.id === section.id ? overGroup : null;
-      const lands = aimed !== null && groupBefore(aimed.after) !== undefined;
+      const lands = aimed !== null && groupAt(aimed.after) !== undefined;
       // Cancelling dragenter is what makes a place a drop target, and
       // cancelling every dragover after it is what keeps it one.
       const target = (event: DragEvent) => {
@@ -905,14 +908,14 @@ export function Table<T extends Item>({
                     event.preventDefault();
                     const group = draggedGroup;
                     const box = event.currentTarget.getBoundingClientRect();
-                    const before = dropBefore(
+                    const at = dropAt(
                       groups,
                       group.id,
                       section.id,
                       section.id !== null && event.clientY > box.top + box.height / 2,
                     );
                     endGroupDrag();
-                    if (before !== undefined) void place(group, before, true);
+                    if (at !== undefined) void place(group, at, true);
                   }
                 : undefined
           }
@@ -944,6 +947,11 @@ export function Table<T extends Item>({
   return (
     <>
       <div className="table-wrap">
+        {canOrder && (
+          <span id={`${config.id}-group-handle-hint`} hidden>
+            Drag, or press the up or down arrow.
+          </span>
+        )}
         <table id={`table-${config.id}`}>
           <thead>
             <tr>

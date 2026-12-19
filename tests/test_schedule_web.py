@@ -1121,6 +1121,10 @@ class TestFolders(SignedInTestCase):
         response = await self.client.put(f"/api/folders/{garden['id']}/place", json={"before": None})
         self.assertEqual(await self.folders(), [work, home, garden])
 
+        response = await self.client.put(f"/api/folders/{garden['id']}/place", json={"after": work["id"]})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(await response.json(), {"folders": [work, garden, home]})
+
     async def test_a_folder_placed_wrongly_is_refused_and_stays_where_it_was(self):
         work, home = await self.add_folder("Work"), await self.add_folder("Home")
         for body, status in (
@@ -1130,6 +1134,10 @@ class TestFolders(SignedInTestCase):
             ({"before": True}, 400),
             ({"before": 99}, 400),
             ({"before": work["id"]}, 400),
+            ({"after": None}, 400),
+            ({"after": "1"}, 400),
+            ({"after": work["id"]}, 400),
+            ({"before": None, "after": home["id"]}, 400),
         ):
             with self.subTest(body=body):
                 response = await self.client.put(f"/api/folders/{work['id']}/place", json=body)
