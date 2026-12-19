@@ -28,3 +28,18 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 5. Longer term, revert only the agent's own changes rather than the whole file: both the automatic revert and the Undo button restore the whole schedule today. The provider already has what that needs: `ScheduleProvider.update` takes the item as the agent left it as `base` and refuses, with `ScheduleConflictError`, a field changed since by someone else, so each of the agent's edits can be undone as an update of its own, a create as a remove.
 
 **Until it is fixed:** don't change the schedule on the page or with commands while the agent is answering.
+
+## Tasks created before the change keep a shortest session the bot chose for them
+
+**Where:** the stored `min_chunk_duration` of tasks in `data/*_schedule.json` written before `solver_task` in `src/modules/schedule_provider.py` took over working it out.
+
+**Background:** a task's shortest session is how short a piece the bot may cut the task into. It used to be worked out once, when the task was created (`calculate_chunk_durations`, since removed): when the user left it empty and the task was longer than one session, the bot stored the shorter of 15 minutes and the longest session, in the same field a typed value goes into. A task created as one session got nothing stored, which tells the solver not to cut it at all, so a 30-minute task later lengthened to three hours was placed as one three-hour piece, or did not fit. Now an empty field means "the bot chooses", and `solver_task` works the value out each time the schedule is solved, so a lengthened task is cut into sessions as it should be. That needed nothing rewritten.
+
+**What a user sees,** for a task created before, long enough then to get the bot's 15 minutes stored:
+
+1. Shortened afterwards to fit in one session, it may still be cut into 15-minute pieces, where the bot would now keep it whole.
+2. Given a longest session under 15 minutes, the edit is refused: the shortest session may not be longer than the longest, and the user never typed the 15 that is in the way. Clearing the shortest session first, or setting it with the longest, gets past it.
+
+**Why:** a stored 15 the bot chose and a 15 the user typed look the same in the file.
+
+**What the fix could be:** a one-off script, run with the bot stopped, that empties a stored shortest session equal to the shorter of 15 minutes and the task's longest session, for tasks longer than one session. One was written and removed unrun: it would also empty a value a user typed as exactly that number, and the harm above is small enough not to be worth that. Revisit only if users run into it.

@@ -36,7 +36,6 @@ from modules.schedule_exceptions import (  # noqa: E402
     ScheduleValidationError,
 )
 from modules.schedule_models import SOLVER_TASK_FIELDS, Task  # noqa: E402
-from scripts.migrate_task_shortest_session import migrate_data_dir  # noqa: E402
 
 USER = 42
 
@@ -695,24 +694,6 @@ class TestDependencies(ProviderTestCase):
 
 class TestTheShortestSession(ProviderTestCase):
     """Stored as the user said it -- none is the bot's choice -- and worked out as the task is solved."""
-
-    def test_one_the_bot_once_stored_is_left_to_it_again(self):
-        # Files written before kept the bot's own 15 beside what users typed.
-        long, typed = (
-            {"name": name, "duration": 120, "max_chunk_duration": 45, "min_chunk_duration": shortest}
-            for name, shortest in (("Long", 15), ("Typed", 30))
-        )
-        schedule_provider.write_json(
-            schedule_provider.get_schedule_file(USER), {"tasks": [{"id": 1, **long}, {"id": 2, **typed}]}
-        )
-        directory = schedule_provider.get_schedule_file(USER).parent
-
-        self.assertEqual(migrate_data_dir(directory), (1, 1))
-        self.assertIsNone(self.provider.get_task(USER, 1).min_chunk_duration)
-        self.assertEqual(self.provider.get_task(USER, 2).min_chunk_duration, datetime.timedelta(minutes=30))
-        self.provider.update_task(USER, 1, {"max_chunk_duration": datetime.timedelta(minutes=10)})
-        self.assertEqual(self.solved(1), datetime.timedelta(minutes=10))
-        self.assertEqual(migrate_data_dir(directory), (0, 0))
 
     def solved(self, task_id: int) -> datetime.timedelta | None:
         return schedule_provider.solver_task(self.provider.get_task(USER, task_id)).min_chunk_duration
