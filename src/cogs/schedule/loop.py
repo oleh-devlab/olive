@@ -25,7 +25,7 @@ class ScheduleMessageLoop(PersonalChannelLoopCog):
     # change can be answered from the last one when nothing actually changed.
     update_event = "schedule_tick"
     interval_setting = "schedule_min_recalculate_seconds"
-    default_interval = 60
+    default_interval = 300
 
     async def prepare(self):
         """Map the tasks channels to their owners, for the cogs listening there."""

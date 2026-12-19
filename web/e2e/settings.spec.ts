@@ -269,9 +269,9 @@ test.describe("when the schedule is recalculated", () => {
     await schedule;
     expect((await stored(page)).recalculation.recalculate_on_change).toBe(true);
 
-    await every.fill("59");
+    await every.fill("299");
     await every.blur();
-    await expect(settings(page).getByRole("alert")).toContainText("every 60 to 86400 seconds");
+    await expect(settings(page).getByRole("alert")).toContainText("every 300 to 86400 seconds");
     await expect(every).toHaveValue("600");
 
     await every.fill("900");

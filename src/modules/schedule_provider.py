@@ -1100,7 +1100,7 @@ def _solver_setting(name: str, value: object) -> int | float:
 
 def _min_recalculate_seconds() -> int:
     """The shortest timer a user may set: every solve waits on the one solver lock, everyone's alike."""
-    return int(getattr(settings, "schedule_min_recalculate_seconds", 60))
+    return int(getattr(settings, "schedule_min_recalculate_seconds", 300))
 
 
 def _max_recalculate_seconds() -> int:

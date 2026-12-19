@@ -1313,7 +1313,7 @@ class TestSettings(SignedInTestCase):
             body["recalculation"],
             {"recalculate_on_change": False, "recalculate_on_timer": True, "recalculate_every_seconds": 600},
         )
-        self.assertEqual(body["recalculation_limits"], {"recalculate_every_seconds": {"min": 60, "max": 86400}})
+        self.assertEqual(body["recalculation_limits"], {"recalculate_every_seconds": {"min": 300, "max": 86400}})
 
     async def test_when_it_is_recalculated_is_kept_without_making_the_last_solve_stale(self):
         self.redrawn.clear()
@@ -1336,7 +1336,7 @@ class TestSettings(SignedInTestCase):
         for body in (
             {"recalculate_on_change": 1},
             {"recalculate_on_timer": "yes"},
-            {"recalculate_every_seconds": 59},
+            {"recalculate_every_seconds": 299},
             {"recalculate_every_seconds": 86401},
             {"recalculate_every_seconds": 90.5},
             {"recalculate_every_seconds": True},
