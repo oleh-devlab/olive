@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type DragEvent,
   type ReactNode,
@@ -36,6 +37,7 @@ import {
 import { changesOf, clashOf, clashedColumns, draftOf, readRow, rebase, rebaseQuietly, same } from "./edits";
 import { matchesAll, searchWords } from "./search";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Close, Grip, Pencil, Plus, Undo } from "./icons";
+import type { Pointed, Pointer, PointedKind } from "./pointing";
 import type { Defaults, Item, Limits, Listing } from "./types";
 
 // Asks the table to read its items again, after something outside it changed
@@ -107,10 +109,11 @@ interface Props<T extends Item> {
   reload?: Reload;
   // What is being searched for: only the items found are listed (see search.ts).
   query?: string;
-  // Told of the items the reader points at -- a row, or a group's heading and
-  // so what is listed in it -- by the mouse or the focus, and of none when
-  // they point away; for the calendar to pick them out.
-  onPoint?: (ids: number[] | null) => void;
+  // Where the table tells of the items the reader points at in it -- a row,
+  // or a group's heading and so what is listed in it, by the mouse or the
+  // focus -- for the calendar to pick them out; and hears of the ones pointed
+  // at in the calendar, which are of its `kind`, to pick out in turn.
+  pointing?: { pointer: Pointer; kind: PointedKind };
   // False to show the items as if they had no groups: no headings, no
   // dragging, no picker. Only the view: every item keeps its group, and an
   // edit leaves it there.
@@ -118,6 +121,13 @@ interface Props<T extends Item> {
 }
 
 // An icon button in a row's actions: what it does is its title and label.
+const noSubscription = () => () => {};
+
+// What is pointed at in the calendar, when it is of a table's kind.
+function calendarPoints(pointed: Pointed | null, kind: PointedKind | undefined): Pointed | null {
+  return pointed?.from === "calendar" && pointed.kind === kind ? pointed : null;
+}
+
 export function Button(props: { icon: ReactNode; title: string; onClick: () => void; className?: string }) {
   return (
     <button
@@ -256,7 +266,7 @@ export function Table<T extends Item>({
   reload = NEVER_RELOADED,
   folding,
   query = "",
-  onPoint,
+  pointing: pointedThrough,
   groupsShown = true,
 }: Props<T>) {
   const { columns, endpoint, listKey, noun, grouping } = config;
@@ -299,6 +309,14 @@ export function Table<T extends Item>({
   // `saving`: a second click before the first has rendered, or an Undo
   // offered in an earlier render, would read `saving` from before.
   const writing = useRef(false);
+  // What is pointed at in the calendar, of this table's kind; none for what is
+  // pointed at in a table, this one included, so the pointer crossing its own
+  // rows does not draw it again.
+  const pointer = pointedThrough?.pointer;
+  const pointedKind = pointedThrough?.kind;
+  const fromCalendar = useSyncExternalStore(pointer?.subscribe ?? noSubscription, () =>
+    calendarPoints(pointer?.get() ?? null, pointedKind),
+  );
   // Settles when the write under way, if any, is done.
   const written = useRef<Promise<void>>(Promise.resolve());
   // Every read of the listing is numbered and only the latest is shown: two
@@ -662,13 +680,11 @@ export function Table<T extends Item>({
   // the focus anywhere in it. The focus moving within it blurs and focuses it
   // again in one event, which React draws once.
   function pointing(ids: () => number[]) {
-    if (!onPoint) return {};
-    return {
-      onMouseEnter: () => onPoint(ids()),
-      onMouseLeave: () => onPoint(null),
-      onFocus: () => onPoint(ids()),
-      onBlur: () => onPoint(null),
-    };
+    if (!pointedThrough) return {};
+    const { pointer, kind } = pointedThrough;
+    const at = () => pointer.set({ from: "table", kind, ids: new Set(ids()) });
+    const away = () => pointer.set(null);
+    return { onMouseEnter: at, onMouseLeave: away, onFocus: at, onBlur: away };
   }
 
   function viewRow(item: T) {
@@ -676,7 +692,11 @@ export function Table<T extends Item>({
       <tr
         key={item.id}
         {...pointing(() => [item.id])}
-        className={classes(dragged?.id === item.id && "dragging", saving === item.id && "saving")}
+        className={classes(
+          dragged?.id === item.id && "dragging",
+          saving === item.id && "saving",
+          fromCalendar?.ids.has(item.id) && "pointed",
+        )}
         onDoubleClick={(event) => {
           if (!(event.target as HTMLElement).closest("button")) startEdit(item);
         }}
@@ -817,7 +837,12 @@ export function Table<T extends Item>({
     return (
       <tr
         {...pointing(() => (searching ? list.filter(matches) : list).map((item) => item.id))}
-        className={classes("group-head", group !== null && saving === `group-${group.id}` && "saving")}
+        className={classes(
+          "group-head",
+          group !== null && saving === `group-${group.id}` && "saving",
+          // Folded away, its heading stands for the row pointed at in it.
+          !open && fromCalendar !== null && list.some((item) => fromCalendar.ids.has(item.id)) && "pointed",
+        )}
       >
         <th scope="rowgroup" colSpan={columns.length + 1}>
           {group && grouping?.endpoint && (
@@ -1035,7 +1060,7 @@ export function Table<T extends Item>({
     <>
       <div className="table-wrap">
         {/* Leaving the table points at nothing, whatever a row going away under the pointer left behind. */}
-        <table id={`table-${config.id}`} onMouseLeave={onPoint && (() => onPoint(null))}>
+        <table id={`table-${config.id}`} onMouseLeave={pointedThrough && (() => pointedThrough.pointer.set(null))}>
           <thead>
             <tr>
               <th scope="col" className="num">

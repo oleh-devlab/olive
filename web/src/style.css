@@ -710,6 +710,18 @@ tr.editing td.clash {
   cursor: help;
 }
 
+/* A row whose entry the reader points at in the calendar -- or, its group
+   folded away, the group's heading -- marked down its edge as well, so it is
+   found in a long list. */
+tbody tr.pointed,
+tbody tr.group-head.pointed {
+  background: var(--accent-soft);
+}
+
+tbody tr.pointed > :first-child {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
 /* A group's heading, such as a folder's: the row that folds it away. Its
    first cell is a header for the rows under it, not a column's heading. */
 tbody tr.group-head,

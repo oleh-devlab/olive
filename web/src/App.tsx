@@ -17,7 +17,7 @@ import {
   SkipForward,
   Stopwatch,
 } from "./icons";
-import { createPointer, type PointedKind } from "./pointing";
+import { createPointer } from "./pointing";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
@@ -252,8 +252,6 @@ export default function App({ loginError }: { loginError?: string }) {
   const [tab, setTab] = useState(tabFromHash);
   // What the reader points at in a table, which the calendar picks out.
   const [pointer] = useState(createPointer);
-  const pointAt = (kind: PointedKind) => (ids: number[] | null) =>
-    pointer.set(ids === null ? null : { kind, ids: new Set(ids) });
   const [completed, setCompleted] = useState<Task[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [spending, setSpending] = useState<Task | null>(null);
@@ -656,7 +654,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   reload={tasksReload}
                   folding={[folded, setFolded]}
                   query={queryOf("tasks")}
-                  onPoint={pointAt("task")}
+                  pointing={{ pointer, kind: "task" }}
                   groupsShown={foldersShown}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
@@ -709,7 +707,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onChange={dataChanged}
                   reload={routinesReload}
                   query={queryOf("routines")}
-                  onPoint={pointAt("routine")}
+                  pointing={{ pointer, kind: "routine" }}
                   actions={(routine) => (
                     <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping(routine)} />
                   )}
@@ -736,7 +734,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onLoaded={onBlocksLoaded}
                   onChange={dataChanged}
                   query={queryOf("time-blocks")}
-                  onPoint={pointAt("time_block")}
+                  pointing={{ pointer, kind: "time_block" }}
                 />
               </div>
             </section>

@@ -1,6 +1,7 @@
 // Pointing at a row of a table -- or at a folder's heading, and so at what is
 // in it -- picks its entries out in the calendar and dims the rest, by the
-// mouse or by the focus. The test server never solves, so the schedule the
+// mouse or by the focus; pointing at an entry in the calendar picks out its
+// row, and its other sessions. The test server never solves, so the schedule the
 // calendar draws is handed to the page here.
 
 import type { Page } from "@playwright/test";
@@ -92,4 +93,43 @@ test("a routine's row picks out the routine, not a task of the same number", asy
   await row(page, "Gym", ROUTINES).hover();
   await expect(entry(page, "Gym")).toHaveClass(/pointed/);
   await expect(entry(page, "Report").first()).not.toHaveClass(/pointed/);
+});
+
+test("pointing at an entry in the calendar picks out its row, and its other sessions", async ({ page, user }) => {
+  await planned(page, user);
+  await entry(page, "Report").first().hover();
+  await expect(row(page, "Report")).toHaveClass(/pointed/);
+  await expect(row(page, "Read")).not.toHaveClass(/pointed/);
+  await expect(entry(page, "Report").last()).toHaveClass(/pointed/);
+  await expect(entry(page, "Walk")).toHaveCSS("opacity", "0.35");
+
+  // A routine's entry is no task's, whatever its number.
+  await entry(page, "Gym").hover();
+  await expect(row(page, "Report")).not.toHaveClass(/pointed/);
+
+  await page.mouse.move(5, 5);
+  await expect(page.locator("tr.pointed")).toHaveCount(0);
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+});
+
+test("folded away, a folder's heading stands for the row pointed at in the calendar", async ({ page, user }) => {
+  await planned(page, user);
+  // Unfolded, the row is there to pick out, and the heading is not marked too.
+  await entry(page, "Read").hover();
+  await expect(row(page, "Read")).toHaveClass(/pointed/);
+  await expect(heading(page, "Work")).not.toHaveClass(/pointed/);
+  await heading(page, "Work").locator(".group-toggle").click();
+  await expect(row(page, "Read")).toHaveCount(0);
+  await entry(page, "Read").hover();
+  await expect(heading(page, "Work")).toHaveClass(/pointed/);
+  await entry(page, "Walk").hover();
+  await expect(heading(page, "Work")).not.toHaveClass(/pointed/);
+  await expect(row(page, "Walk")).toHaveClass(/pointed/);
+});
+
+test("a row pointed at in its own table is not marked as one pointed at from the calendar", async ({ page, user }) => {
+  await planned(page, user);
+  await row(page, "Report").hover();
+  await expect(entry(page, "Report").first()).toHaveClass(/pointed/);
+  await expect(page.locator("tr.pointed")).toHaveCount(0);
 });

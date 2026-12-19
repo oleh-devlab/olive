@@ -11,6 +11,7 @@ import {
   minuteOf,
   plannedDays,
   isPointed,
+  KIND_OF,
   segmentsByDay,
   shortDate,
   weekdayOf,
@@ -58,7 +59,8 @@ interface Props {
   // the reader says otherwise, and who is told when they do.
   initialScroll?: boolean;
   onScrollChange?: (on: boolean) => void;
-  // What the reader points at in a table, for the calendar to pick out.
+  // What the reader points at: in a table, for the calendar to pick out; in
+  // the calendar, for its table to.
   pointer?: Pointer;
 }
 
@@ -239,6 +241,7 @@ export function Schedule({
           present={present}
           scrollInside={scrollInside}
           pointed={pointed}
+          onPoint={pointer && ((entry) => pointer.set(entry && pointedAt(entry)))}
         />
       ) : (
         <p className="calendar-empty muted">
@@ -255,6 +258,11 @@ type Range = { from: number; to: number };
 
 const noSubscription = () => () => {};
 const pointsAtNothing = () => null;
+
+// An entry pointed at, as its table is told of it: none for one without a
+// number of its own.
+const pointedAt = (entry: ScheduleEntry): Pointed | null =>
+  typeof entry.id === "number" ? { from: "calendar", kind: KIND_OF[entry.type], ids: new Set([entry.id]) } : null;
 
 // The room the calendar has on the screen: the window from where the
 // calendar starts down, less what goes below it -- the line of what did not
@@ -302,11 +310,13 @@ interface GridProps {
   // while any of it is in the days shown, so pointing at what is not
   // changes nothing rather than dim the whole calendar.
   pointed: Pointed | null;
+  // Told of the entry pointed at in it, and of none once the pointer leaves.
+  onPoint?: (entry: ScheduleEntry | null) => void;
 }
 
 // The days side by side over the hours shown. It scrolls on its own, under the
 // days' names, when it is taller than the screen has room for.
-function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollInside, pointed }: GridProps) {
+function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollInside, pointed, onPoint }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const range = { from: fromHour * 60, to: toHour * 60 };
   const segments = days.flatMap((day) => byDay.get(day) ?? []);
@@ -446,6 +456,7 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
                 y={axis.y}
                 layout={layouts.get(segment)}
                 pointed={pointing && isPointed(segment.entry, pointed)}
+                onPoint={onPoint}
               />
             ))}
             {day === present.day && nowShown && (
@@ -553,11 +564,12 @@ interface EntryProps {
   y: (minute: number) => number;
   // How the calendar made room for it; none for a time block.
   layout?: Layout;
-  // Whether it is one of what the reader points at in a table.
+  // Whether it is one of what the reader points at, here or in a table.
   pointed?: boolean;
+  onPoint?: (entry: ScheduleEntry | null) => void;
 }
 
-function Entry({ segment, range, y, layout, pointed = false }: EntryProps) {
+function Entry({ segment, range, y, layout, pointed = false, onPoint }: EntryProps) {
   // A block can reach past the hours shown; only what is inside them is drawn.
   const shown = clip(segment, range);
   if (!shown) return null;
@@ -588,6 +600,8 @@ function Entry({ segment, range, y, layout, pointed = false }: EntryProps) {
         "--name-lines": layout?.lines ?? 1,
       } as CSSProperties}
       title={`${KINDS[entry.type]}: ${id}${name}${session}\n${times}`}
+      onMouseEnter={onPoint && (() => onPoint(entry))}
+      onMouseLeave={onPoint && (() => onPoint(null))}
     >
       <span className="entry-name">
         {id && <span className="entry-id">{id}</span>}

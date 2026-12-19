@@ -35,7 +35,7 @@ const isPlanned = (segment: Segment): boolean => segment.entry.type !== "time_bl
 
 // Which table's rows an entry of the calendar is one of: a fixed and a
 // flexible routine are both a routine's.
-const KIND_OF: Record<EntryType, PointedKind> = {
+export const KIND_OF: Record<EntryType, PointedKind> = {
   task: "task",
   fixed_routine: "routine",
   flexible_routine: "routine",
