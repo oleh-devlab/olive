@@ -274,6 +274,10 @@ type Range = { from: number; to: number };
 const noSubscription = () => () => {};
 const pointsAtNothing = () => null;
 
+// What an entry is, as far as its element goes: no two in a day are the same.
+const keyOf = (segment: Segment): string =>
+  `${segment.entry.type}:${segment.entry.id}:${segment.entry.session}:${segment.entry.start}`;
+
 // An entry pointed at, as its table is told of it: none for one without a
 // number of its own.
 const pointedAt = (entry: ScheduleEntry): Pointed | null =>
@@ -341,7 +345,22 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
     () => daysKey.split(",").flatMap((day) => byDay.get(day) ?? []),
     [daysKey, byDay],
   );
-  const pointing = segments.some((segment) => isPointed(segment.entry, pointed));
+  // Only what is drawn: a time block outside the hours shown, such as the
+  // night's sleep, is not, and pointing at it is pointing at nothing here.
+  const pointing = segments.some((segment) => isPointed(segment.entry, pointed) && clip(segment, range) !== null);
+  // An entry pointed at here that is gone from under a still pointer -- a new
+  // solve without it -- tells nothing of being left: noticed after each
+  // render, so its row is not left marked.
+  // Nor does the calendar going away with it, for a day with nothing planned.
+  useEffect(() => () => onPoint?.(null), [onPoint]);
+  // One put where it was by that solve is pointed at in its place.
+  useEffect(() => {
+    if (pointed?.from !== "calendar") return;
+    const under = scroller.current?.querySelector<HTMLElement>(".entry:hover")?.dataset.key;
+    const segment = under === undefined ? undefined : segments.find((candidate) => keyOf(candidate) === under);
+    if (!segment) onPoint?.(null);
+    else if (!isPointed(segment.entry, pointed)) onPoint?.(segment.entry);
+  });
 
   // How wide a day is decides how many lines a name wraps to, and so how tall
   // the calendar is: measured before it is drawn.
@@ -449,6 +468,8 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
       </div>
 
       <div className="calendar-body" style={{ height: axis.height }}>
+        {/* What dims the days while something is pointed at (style.css). */}
+        <div className="calendar-dim" aria-hidden="true" />
         <div className="calendar-hours" aria-hidden="true">
           {axis.labels.map((hour) => (
             <span key={hour} style={{ top: axis.y(hour * 60) }}>
@@ -475,9 +496,12 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
             {day === present.day && present.minute > range.from && (
               <div className="calendar-past" style={{ height: axis.y(Math.min(present.minute, range.to)) }} />
             )}
-            {(byDay.get(day) ?? []).map((segment, index) => (
+            {(byDay.get(day) ?? []).map((segment) => (
               <Entry
-                key={index}
+                // By what it is, not where it is in the day: a new solve
+                // putting another entry where this one was gets an element
+                // of its own, which the pointer entering it tells of.
+                key={keyOf(segment)}
                 segment={segment}
                 range={range}
                 y={axis.y}
@@ -629,6 +653,7 @@ const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, 
         "--name-lines": layout?.lines ?? 1,
       } as CSSProperties}
       title={`${KINDS[entry.type]}: ${id}${name}${session}\n${times}`}
+      data-key={keyOf(segment)}
       onMouseEnter={onPoint && (() => onPoint(entry))}
       onMouseLeave={onPoint && (() => onPoint(null))}
     >

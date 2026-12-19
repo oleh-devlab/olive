@@ -124,6 +124,14 @@ interface Props<T extends Item> {
 // An icon button in a row's actions: what it does is its title and label.
 const noSubscription = () => () => {};
 
+// What a row or a heading does on being pointed at.
+interface Pointing {
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
+}
+
 // What is pointed at in the calendar, when it is of a table's kind.
 function calendarPoints(pointed: Pointed | null, kind: PointedKind | undefined): Pointed | null {
   return pointed?.from === "calendar" && pointed.kind === kind ? pointed : null;
@@ -177,6 +185,8 @@ function EditorRow<T extends Item>({
   base,
   clashes = [],
   ref,
+  pointing,
+  pointed = false,
   set,
   onSave,
   onCancel,
@@ -194,6 +204,10 @@ function EditorRow<T extends Item>({
   // The columns changed meanwhile where the user changed them too.
   clashes?: number[];
   ref?: Ref<HTMLTableRowElement>;
+  // What it tells of being pointed at, as a row shown is, and whether its
+  // item is pointed at in the calendar.
+  pointing?: Pointing;
+  pointed?: boolean;
   set: (patch: Draft) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -205,7 +219,8 @@ function EditorRow<T extends Item>({
   return (
     <tr
       ref={ref}
-      className={classes(isNew ? "new" : "editing", saving && "saving")}
+      {...pointing}
+      className={classes(isNew ? "new" : "editing", saving && "saving", pointed && "pointed")}
       onKeyDown={(event) => {
         if (event.key === "Enter" && (event.target as HTMLElement).tagName === "INPUT") {
           event.preventDefault();
@@ -318,6 +333,20 @@ export function Table<T extends Item>({
   const fromCalendar = useSyncExternalStore(pointer?.subscribe ?? noSubscription, () =>
     calendarPoints(pointer?.get() ?? null, pointedKind),
   );
+  // What the focus points at in this table, if it is in one of its rows or
+  // headings.
+  const focused = useRef<number[] | null>(null);
+  const table = useRef<HTMLTableElement>(null);
+  // A row going away with the focus in it -- the row being edited closing,
+  // a folder deleted from its heading -- says nothing: the focus is simply
+  // on the page's body after the render that took it. Noticed here, after
+  // every render, so the calendar is not left picking out what it pointed at.
+  useEffect(() => {
+    if (focused.current === null || table.current?.contains(document.activeElement)) return;
+    focused.current = null;
+    const now = pointer?.get();
+    if (now?.from === "table" && now.kind === pointedKind) pointer?.set(null);
+  });
   // Settles when the write under way, if any, is done.
   const written = useRef<Promise<void>>(Promise.resolve());
   // Every read of the listing is numbered and only the latest is shown: two
@@ -680,13 +709,28 @@ export function Table<T extends Item>({
 
   // What a row or a heading tells of being pointed at: by the mouse, or by
   // the focus anywhere in it. The focus moving within it blurs and focuses it
-  // again in one event, which React draws once.
-  function pointing(ids: () => number[]) {
+  // again in one event, which React draws once. The mouse leaving a row
+  // points back at where the focus is, if it is in a row of this table.
+  function pointing(ids: () => number[]): Pointing {
     if (!pointedThrough) return {};
+    return {
+      onMouseEnter: () => show(ids()),
+      onMouseLeave: () => show(focused.current),
+      onFocus: () => {
+        focused.current = ids();
+        show(focused.current);
+      },
+      onBlur: () => {
+        focused.current = null;
+        show(null);
+      },
+    };
+  }
+
+  function show(ids: number[] | null) {
+    if (!pointedThrough) return;
     const { pointer, kind } = pointedThrough;
-    const at = () => pointer.set({ from: "table", kind, ids: new Set(ids()) });
-    const away = () => pointer.set(null);
-    return { onMouseEnter: at, onMouseLeave: away, onFocus: at, onBlur: away };
+    pointer.set(ids && { from: "table", kind, ids: new Set(ids) });
   }
 
   function viewRow(item: T) {
@@ -759,6 +803,8 @@ export function Table<T extends Item>({
         focusFirst
         base={row.base}
         clashes={row.clashes}
+        pointing={pointing(() => [row.id])}
+        pointed={fromCalendar?.ids.has(row.id)}
         set={(patch) => setEditing((current) => current && { ...current, draft: { ...current.draft, ...patch } })}
         onSave={() => void update(row)}
         onCancel={() => setEditing(null)}
@@ -833,17 +879,22 @@ export function Table<T extends Item>({
   // A group's heading: it folds the group away, and says how many it holds --
   // while searching, how many of them were found. Folding waits meanwhile:
   // what was found is shown wherever it is, and what was folded stays so.
-  function groupHead(id: number | null, name: string, list: T[], group: Item | null) {
+  function groupHead(id: number | null, name: string, list: T[], group: Item | null, found: T[]) {
     const open = !isFolded(id);
     const groupNoun = grouping?.noun.toLowerCase() ?? "group";
     return (
       <tr
-        {...pointing(() => (searching ? list.filter(matches) : list).map((item) => item.id))}
+        // What it lists: under a search, what was found and what is kept in sight.
+        {...pointing(() => (searching ? found : list).map((item) => item.id))}
         className={classes(
           "group-head",
           group !== null && saving === `group-${group.id}` && "saving",
           // Folded away, its heading stands for the row pointed at in it.
-          !open && fromCalendar !== null && list.some((item) => fromCalendar.ids.has(item.id)) && "pointed",
+          // Not for the row being edited, which stays in sight though folded.
+          !open &&
+            fromCalendar !== null &&
+            list.some((item) => item.id !== editing?.id && fromCalendar.ids.has(item.id)) &&
+            "pointed",
         )}
       >
         <th scope="rowgroup" colSpan={columns.length + 1}>
@@ -1034,7 +1085,7 @@ export function Table<T extends Item>({
                 : undefined
           }
         >
-          {groupHead(section.id, section.name, section.list, section.group)}
+          {groupHead(section.id, section.name, section.list, section.group, section.found)}
           {isFolded(section.id) ? (
             rows(stillShown(section.list))
           ) : section.found.length ? (
@@ -1062,7 +1113,7 @@ export function Table<T extends Item>({
     <>
       <div className="table-wrap">
         {/* Leaving the table points at nothing, whatever a row going away under the pointer left behind. */}
-        <table id={`table-${config.id}`} onMouseLeave={pointedThrough && (() => pointedThrough.pointer.set(null))}>
+        <table id={`table-${config.id}`} ref={table} onMouseLeave={pointedThrough && (() => show(focused.current))}>
           <thead>
             <tr>
               <th scope="col" className="num">

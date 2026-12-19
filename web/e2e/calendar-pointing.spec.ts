@@ -6,10 +6,12 @@
 
 import type { Page } from "@playwright/test";
 
-import { daysAhead, expect, heading, open, row, ROUTINES, test, type User } from "./fixtures";
+import { BLOCKS, daysAhead, editing, expect, heading, open, row, ROUTINES, test, type User } from "./fixtures";
 
 const entry = (page: Page, name: string) => page.locator(".calendar .entry").filter({ hasText: name });
 const calendar = (page: Page) => page.locator(".calendar");
+// The veil over the days that dims what is not picked out.
+const veil = (page: Page) => page.locator(".calendar-dim");
 
 async function planned(page: Page, user: User) {
   user.change((data) => {
@@ -21,11 +23,20 @@ async function planned(page: Page, user: User) {
       { id: 4, name: "Someday", duration: 30 },
     ] as typeof data.tasks;
     data.routines = [{ id: 1, name: "Gym", type: "fixed", repeat: "daily", duration: 60, time: "08:00" }] as typeof data.routines;
+    data.time_blocks = [
+      { id: 1, name: "Sleep", start: daysAhead(0, "23:00:00"), end: daysAhead(1, "07:00:00"), repeat: "daily" },
+    ];
   });
-  const at = (time: string) => daysAhead(0, `${time}:00+02:00`);
-  const item = (type: string, id: number, name: string, from: string, to: string, session = 1, sessions = 1) => ({
-    type, id, name, start: at(from), end: at(to), session, sessions,
-  });
+  // Someday did not fit: pointing at it has nothing to pick out.
+  let items = [
+    item("fixed_routine", 1, "Gym", "08:00", "09:00"),
+    item("task", 1, "Report", "10:00", "10:45", 1, 2),
+    item("task", 1, "Report", "11:00", "11:45", 2, 2),
+    item("task", 2, "Read", "12:00", "12:30"),
+    item("task", 3, "Walk", "13:00", "13:30"),
+    // Outside the hours the tasks and routines take, so not drawn.
+    { type: "time_block", id: 1, name: "Sleep", start: at("23:00"), end: daysAhead(1, "07:00:00+02:00"), session: 1, sessions: 1 },
+  ];
   await page.route("**/api/schedule", (route) =>
     route.fulfill({
       json: {
@@ -33,14 +44,7 @@ async function planned(page: Page, user: User) {
         status: "OPTIMAL",
         solve_time: 0.1,
         planning_days: 3,
-        // Someday did not fit: pointing at it has nothing to pick out.
-        items: [
-          item("fixed_routine", 1, "Gym", "08:00", "09:00"),
-          item("task", 1, "Report", "10:00", "10:45", 1, 2),
-          item("task", 1, "Report", "11:00", "11:45", 2, 2),
-          item("task", 2, "Read", "12:00", "12:30"),
-          item("task", 3, "Walk", "13:00", "13:30"),
-        ],
+        items,
         skipped_task_ids: [4],
         skipped_routines: [],
         update_seconds: null,
@@ -49,7 +53,17 @@ async function planned(page: Page, user: User) {
   );
   await open(page);
   await expect(entry(page, "Walk")).toBeVisible();
+  // A new solve, read as the page reads one on coming back to its tab.
+  return async (next: (typeof items)[number][]) => {
+    items = next;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  };
 }
+
+const at = (time: string) => daysAhead(0, `${time}:00+02:00`);
+const item = (type: string, id: number, name: string, from: string, to: string, session = 1, sessions = 1) => ({
+  type, id, name, start: at(from), end: at(to), session, sessions,
+});
 
 test("pointing at a task picks out its sessions in the calendar and dims the rest", async ({ page, user }) => {
   await planned(page, user);
@@ -58,7 +72,7 @@ test("pointing at a task picks out its sessions in the calendar and dims the res
   await expect(entry(page, "Report")).toHaveCount(2);
   for (const session of await entry(page, "Report").all()) await expect(session).toHaveClass(/pointed/);
   await expect(entry(page, "Read")).not.toHaveClass(/pointed/);
-  await expect(entry(page, "Gym")).toHaveCSS("opacity", "0.35");
+  await expect(veil(page)).toHaveCSS("opacity", "1");
 
   // A folder's heading: everything in it.
   await heading(page, "Work").hover();
@@ -69,7 +83,7 @@ test("pointing at a task picks out its sessions in the calendar and dims the res
   // Pointing away, or at what the calendar does not show, picks out nothing and dims nothing.
   await row(page, "Someday").hover();
   await expect(calendar(page)).not.toHaveClass(/pointing/);
-  await expect(entry(page, "Gym")).toHaveCSS("opacity", "1");
+  await expect(veil(page)).toHaveCSS("opacity", "0");
   await row(page, "Walk").hover();
   await expect(entry(page, "Walk")).toHaveClass(/pointed/);
   await page.mouse.move(5, 5);
@@ -101,7 +115,7 @@ test("pointing at an entry in the calendar picks out its row, and its other sess
   await expect(row(page, "Report")).toHaveClass(/pointed/);
   await expect(row(page, "Read")).not.toHaveClass(/pointed/);
   await expect(entry(page, "Report").last()).toHaveClass(/pointed/);
-  await expect(entry(page, "Walk")).toHaveCSS("opacity", "0.35");
+  await expect(veil(page)).toHaveCSS("opacity", "1");
 
   // A routine's entry is no task's, whatever its number.
   await entry(page, "Gym").hover();
@@ -133,3 +147,80 @@ test("a row pointed at in its own table is not marked as one pointed at from the
   await expect(entry(page, "Report").first()).toHaveClass(/pointed/);
   await expect(page.locator("tr.pointed")).toHaveCount(0);
 });
+
+test("a time block outside the hours shown is pointing at nothing, and dims nothing", async ({ page, user }) => {
+  await planned(page, user);
+  await expect(entry(page, "Sleep")).toHaveCount(0);
+  await page.getByRole("tab", { name: /Time blocks/ }).click();
+  await row(page, "Sleep", BLOCKS).hover();
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+  await expect(veil(page)).toHaveCSS("opacity", "0");
+});
+
+test("a row edited from the keyboard points as it is edited, and lets go once it closes", async ({ page, user }) => {
+  await planned(page, user);
+  await row(page, "Read").getByRole("button", { name: "Edit" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(editing(page)).toHaveCount(1);
+  await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  // Closed with the focus in it: the focus is on the page, pointing at nothing.
+  await page.keyboard.press("Escape");
+  await expect(editing(page)).toHaveCount(0);
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+
+  // Its entry pointed at in the calendar marks the row being edited.
+  await row(page, "Read").dblclick();
+  await expect(editing(page)).toHaveCount(1);
+  await entry(page, "Read").hover();
+  await expect(editing(page)).toHaveClass(/pointed/);
+});
+
+test("a folder deleted from its heading, the focus with it, leaves nothing picked out", async ({ page, user }) => {
+  await planned(page, user);
+  await heading(page, "Work").getByRole("button", { name: "Delete “Work”" }).focus();
+  await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  await page.keyboard.press("Enter");
+  await expect(heading(page, "Work")).toHaveCount(0);
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+});
+
+test("the mouse leaving a row points back at where the focus is", async ({ page, user }) => {
+  await planned(page, user);
+  await row(page, "Read").getByRole("button", { name: "Edit" }).focus();
+  await row(page, "Walk").hover();
+  await expect(entry(page, "Walk")).toHaveClass(/pointed/);
+  await page.mouse.move(5, 5);
+  await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  await expect(entry(page, "Walk")).not.toHaveClass(/pointed/);
+});
+
+test("under a search, a folder's heading points at what it lists", async ({ page, user }) => {
+  await planned(page, user);
+  await page.getByRole("searchbox", { name: "Search tasks and folders" }).fill("Report");
+  await heading(page, "Work").hover();
+  await expect(entry(page, "Report").first()).toHaveClass(/pointed/);
+  await expect(entry(page, "Read")).not.toHaveClass(/pointed/);
+});
+
+test("an entry gone from under a still pointer lets go of its row, and one put in its place is pointed at", async ({ page, user }) => {
+  const replan = await planned(page, user);
+  await entry(page, "Walk").hover();
+  await expect(row(page, "Walk")).toHaveClass(/pointed/);
+
+  // Read now where Walk was: the pointer is over Read.
+  await replan([item("task", 1, "Report", "10:00", "10:45"), item("task", 2, "Read", "13:00", "13:30")]);
+  await expect(entry(page, "Walk")).toHaveCount(0);
+  await expect(row(page, "Walk")).not.toHaveClass(/pointed/);
+  await page.mouse.move(...(await centre(entry(page, "Read"))));
+  await expect(row(page, "Read")).toHaveClass(/pointed/);
+
+  // And nothing planned at all, no calendar drawn: nothing marked.
+  await replan([]);
+  await expect(page.locator(".calendar-empty")).toBeVisible();
+  await expect(page.locator("tr.pointed")).toHaveCount(0);
+});
+
+async function centre(locator: ReturnType<Page["locator"]>): Promise<[number, number]> {
+  const box = (await locator.boundingBox())!;
+  return [box.x + box.width / 2, box.y + box.height / 2];
+}

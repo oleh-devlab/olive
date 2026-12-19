@@ -43,3 +43,14 @@ Bugs that were found and are not fixed yet. Each entry says where the bug is, wh
 **Why:** a stored 15 the bot chose and a 15 the user typed look the same in the file.
 
 **What the fix could be:** a one-off script, run with the bot stopped, that empties a stored shortest session equal to the shorter of 15 minutes and the task's longest session, for tasks longer than one session. One was written and removed unrun: it would also empty a value a user typed as exactly that number, and the harm above is small enough not to be worth that. Revisit only if users run into it.
+
+## The calendar picks its density against a stale idea of where it starts
+
+**Where:** `CalendarGrid` in `web/src/Schedule.tsx`, the `screen` state that `room` is worked out from.
+
+**What a user sees:** the calendar set tighter or looser than the window has room for, or, scrolling inside itself, a box shorter or taller than it should be -- most visibly after resizing the window across the narrow layout's breakpoint (700 by 700: a 345 px box where a fresh load draws 592), and after the header changes its layout or the timer panel folds.
+
+**Why:** where the calendar starts on the page (`screen.top`) is measured when it is first drawn and on the window's `resize` event only. The resize handler measures before the page's layout has moved what is above the calendar, and nothing measures it again when that moves for another reason.
+
+**What the fix should be:** measure it when what is above the calendar changes size, not on the window's resize: a `ResizeObserver` on the elements above it (the header, the panel's row), or on the calendar's own position through an `IntersectionObserver`, setting the state from the observer's callback, which the React Compiler's rules allow where setting it from an effect's body is not.
+
