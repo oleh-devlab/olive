@@ -54,20 +54,21 @@ interface Props {
   // Bumped by the page whenever it has changed the data: the schedule is read again.
   version: number;
   fail: (error: unknown) => void;
-  // How many days to show until the reader picks another number.
-  initialSpan: number;
-  // Told when the reader picks one.
-  onSpanChange?: (span: number) => void;
+  // How many days to show, kept by the page -- the settings set it too -- and
+  // who is told when the reader picks another number here.
+  span: number;
+  onSpanChange: (span: number) => void;
   // Told of every schedule this reads, for the rest of the page to use the same one.
   onSolved?: (schedule: SolvedSchedule) => void;
   // The tasks as the table last read them, to name the ones that did not fit.
   tasks?: Task[];
   // Handed the place at the start of the toolbar where the folded timer goes.
   toolbarSlot?: (element: HTMLElement | null) => void;
-  // Whether a calendar much taller than the screen scrolls inside itself until
-  // the reader says otherwise, and who is told when they do.
-  initialScroll?: boolean;
-  onScrollChange?: (on: boolean) => void;
+  // Whether a calendar much taller than the screen scrolls inside itself,
+  // kept by the page as the span is, and who is told when the reader says
+  // otherwise here.
+  scrollInside: boolean;
+  onScrollChange: (on: boolean) => void;
   // What the reader points at: in a table, for the calendar to pick out; in
   // the calendar, for its table to.
   pointer?: Pointer;
@@ -76,20 +77,18 @@ interface Props {
 export function Schedule({
   version,
   fail,
-  initialSpan,
+  span,
   onSpanChange,
   onSolved,
   tasks = [],
   toolbarSlot,
-  initialScroll = true,
+  scrollInside,
   onScrollChange,
   pointer,
 }: Props) {
   const [schedule, setSchedule] = useState<SolvedSchedule | null>(null);
   const [recalculating, setRecalculating] = useState(false);
-  const [span, setSpan] = useState(initialSpan);
   const [first, setFirst] = useState(0);
-  const [scrollInside, setScrollInside] = useState(initialScroll);
   const [now, setNow] = useState(() => Date.now());
   // Counts the reader's returns to this tab, each of which reads the schedule again.
   const [returns, setReturns] = useState(0);
@@ -210,10 +209,7 @@ export function Schedule({
                 key={count}
                 type="button"
                 aria-pressed={span === count}
-                onClick={() => {
-                  setSpan(count);
-                  onSpanChange?.(count);
-                }}
+                onClick={() => onSpanChange(count)}
               >
                 {count === 1 ? "Day" : `${count} days`}
               </button>
@@ -224,10 +220,7 @@ export function Schedule({
             className="toggle schedule-scroll"
             aria-pressed={scrollInside}
             title="Let a calendar much taller than the screen scroll inside itself, its day names in sight; off, the page scrolls instead"
-            onClick={() => {
-              setScrollInside(!scrollInside);
-              onScrollChange?.(!scrollInside);
-            }}
+            onClick={() => onScrollChange(!scrollInside)}
           >
             Scroll
           </button>

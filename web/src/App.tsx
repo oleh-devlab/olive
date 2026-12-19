@@ -15,10 +15,12 @@ import {
   Plus,
   Search,
   SkipForward,
+  Sliders,
   Stopwatch,
 } from "./icons";
 import { createPointer } from "./pointing";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
+import { Choice, SettingsDialog, Switch } from "./SettingsDialog";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
 import { TimerPanel } from "./TimerPanel";
@@ -300,7 +302,19 @@ export default function App({ loginError }: { loginError?: string }) {
   const onRoutinesLoaded = useCallback((data: Listing) => setRoutineCount((data.routines as unknown[]).length), []);
   const onBlocksLoaded = useCallback((data: Listing) => setBlockCount((data.time_blocks as unknown[]).length), []);
   const [panelOpen, setPanelOpen] = useState(panelOpenAtStart);
-  const [daysShown] = useState(() => daysAtStart(panelOpen));
+  // How many days the calendar shows, and whether it scrolls inside itself:
+  // set from its toolbar and from the settings alike, so kept here.
+  const [daysShown, setDaysShown] = useState(() => daysAtStart(panelOpen));
+  const showDays = (days: number) => {
+    setDaysShown(days);
+    keepDays(days);
+  };
+  const [scrollInside, setScrollInside] = useState(scrollAtStart);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const scrollIn = (on: boolean) => {
+    setScrollInside(on);
+    keepScroll(on);
+  };
   // Where the folded timer goes: a place in the calendar's toolbar.
   const [timerSlot, setTimerSlot] = useState<HTMLElement | null>(null);
 
@@ -493,6 +507,16 @@ export default function App({ loginError }: { loginError?: string }) {
                 </span>
                 <span id="who-name">{view.me.name}</span>
                 <button
+                  id="settings"
+                  type="button"
+                  className="ghost"
+                  title="Settings"
+                  aria-label="Settings"
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  <Sliders />
+                </button>
+                <button
                   id="logout"
                   type="button"
                   className="ghost"
@@ -548,10 +572,10 @@ export default function App({ loginError }: { loginError?: string }) {
                 toolbarSlot={setTimerSlot}
                 version={scheduleVersion}
                 fail={fail}
-                initialSpan={daysShown}
-                onSpanChange={keepDays}
-                initialScroll={scrollAtStart()}
-                onScrollChange={keepScroll}
+                span={daysShown}
+                onSpanChange={showDays}
+                scrollInside={scrollInside}
+                onScrollChange={scrollIn}
                 onSolved={setSolved}
                 tasks={tasks}
                 pointer={pointer}
@@ -753,6 +777,54 @@ export default function App({ loginError }: { loginError?: string }) {
           </section>
         )}
       </main>
+
+      {view.kind === "app" && (
+        <SettingsDialog
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          sections={[
+            {
+              id: "page",
+              title: "Page",
+              kept: "The same as the buttons on the page, and kept where they are: in this browser.",
+              content: (
+                <>
+                  <Switch
+                    label="Timer panel"
+                    hint="Beside the calendar. Folded, its time left shows at the start of the calendar's toolbar."
+                    checked={panelOpen}
+                    onChange={(open) => {
+                      if (open !== panelOpen) togglePanel();
+                    }}
+                  />
+                  <Choice
+                    label="Days in the calendar"
+                    value={daysShown}
+                    options={[
+                      { value: 1, label: "Day" },
+                      { value: 3, label: "3 days" },
+                      { value: 7, label: "7 days" },
+                    ]}
+                    onChange={showDays}
+                  />
+                  <Switch
+                    label="Calendar scrolls inside itself"
+                    hint="When it is much taller than the screen: its day names stay in sight. Off, the page scrolls instead."
+                    checked={scrollInside}
+                    onChange={scrollIn}
+                  />
+                  <Switch
+                    label="Tasks by folder"
+                    hint="Off lists the tasks as if there were no folders. Every task stays in its own."
+                    checked={foldersShown}
+                    onChange={showFolders}
+                  />
+                </>
+              ),
+            },
+          ]}
+        />
+      )}
 
       <SpendDialog
         task={spending}
