@@ -462,7 +462,7 @@ export default function App({ loginError }: { loginError?: string }) {
           <span className="logo-mark">
             <Logo />
           </span>
-          <span className="brand">O.L.I.V.E.</span>
+          <span className="brand">Shedry</span>
           Schedule
         </h1>
         {view.kind === "app" && (

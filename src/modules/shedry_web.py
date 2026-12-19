@@ -5,7 +5,7 @@ through `ScheduleProvider` -- `create` and `update`, which `/task`, `/routine`,
 `/timeblock` and the agent go through too -- into the same file, so what an
 item may be is the provider's alone to say, for all of them. What is here is
 HTTP: who is asking, and the answer. The server runs on the bot's own event
-loop (see `cogs/schedule/web.py`), which is what makes that safe -- a
+loop (see `cogs/schedule/shedry.py`), which is what makes that safe -- a
 provider call is a synchronous read-modify-write, and nothing else runs while
 it does.
 
@@ -70,8 +70,8 @@ from modules.schedule_validators import validate_skip_routine_data
 
 logger = logging.getLogger(__name__)
 
-# Where scripts/build-web.sh puts the page built from web/; not in git.
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static" / "schedule"
+# Where scripts/build-shedry.sh puts the page built from shedry/; not in git.
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static" / "shedry"
 
 SESSION_COOKIE = "olive_session"
 STATE_COOKIE = "olive_oauth_state"
@@ -209,7 +209,7 @@ def _error(exc_cls: type[web.HTTPException], message: str) -> web.HTTPException:
     return exc_cls(text=json.dumps({"error": message}, ensure_ascii=False), content_type="application/json")
 
 
-class ScheduleWebApp:
+class ShedryApp:
     """
     The routes, with everything they reach handed in.
 

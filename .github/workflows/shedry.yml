@@ -1,20 +1,20 @@
-name: Schedule Web Page
+name: Shedry
 
 on:
   push:
     branches:
       - '**'
     paths:
-      - 'web/**'
-      - 'scripts/build-web.sh'
-      - '.github/workflows/web.yml'
+      - 'shedry/**'
+      - 'scripts/build-shedry.sh'
+      - '.github/workflows/shedry.yml'
   pull_request:
     branches:
       - '**'
     paths:
-      - 'web/**'
-      - 'scripts/build-web.sh'
-      - '.github/workflows/web.yml'
+      - 'shedry/**'
+      - 'scripts/build-shedry.sh'
+      - '.github/workflows/shedry.yml'
 
 jobs:
   check:
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: web
+        working-directory: shedry
 
     steps:
       - name: Checkout repository
@@ -31,9 +31,9 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version-file: web/.node-version
+          node-version-file: shedry/.node-version
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: shedry/package-lock.json
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -48,7 +48,7 @@ jobs:
         run: npm run build
 
   same-everywhere:
-    # scripts/build-web.sh picks whichever of these the host has; the page it
+    # scripts/build-shedry.sh picks whichever of these the host has; the page it
     # leaves behind must not depend on which one that was, nor belong to anyone
     # but whoever ran it. The runner has all three: npm, docker running as
     # root, and podman without it.
@@ -62,17 +62,17 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version-file: web/.node-version
+          node-version-file: shedry/.node-version
 
       - name: Build with each
         shell: bash
         run: |
           for runtime in none docker podman; do
             echo "::group::$runtime"
-            rm -rf src/static/schedule web/node_modules web/.npm
-            CONTAINER_RUNTIME=$runtime scripts/build-web.sh
-            (cd src/static/schedule && find . -type f -print0 | sort -z | xargs -0 sha256sum) | tee "$RUNNER_TEMP/$runtime.sha256"
-            foreign="$(find src/static/schedule web -not -user "$(id -u)" -print -quit)"
+            rm -rf src/static/shedry shedry/node_modules shedry/.npm
+            CONTAINER_RUNTIME=$runtime scripts/build-shedry.sh
+            (cd src/static/shedry && find . -type f -print0 | sort -z | xargs -0 sha256sum) | tee "$RUNNER_TEMP/$runtime.sha256"
+            foreign="$(find src/static/shedry shedry -not -user "$(id -u)" -print -quit)"
             if [[ -n "$foreign" ]]; then
               echo "::error::Building with $runtime left $foreign owned by someone else"
               exit 1

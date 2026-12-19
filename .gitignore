@@ -30,9 +30,9 @@ webhooks_config.json
 *_api
 
 probes/
-# The schedule web editor: built from web/ by scripts/build-web.sh, and what that installs
-src/static/schedule/
-web/node_modules/
-web/.npm/
-web/test-results/
-web/playwright-report/
+# Shedry, the schedule web editor: built from shedry/ by scripts/build-shedry.sh, and what that installs
+src/static/shedry/
+shedry/node_modules/
+shedry/.npm/
+shedry/test-results/
+shedry/playwright-report/

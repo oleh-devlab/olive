@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the schedule web editor's page from web/ into src/static/schedule/,
+# Builds Shedry, the schedule web editor's page, from shedry/ into src/static/shedry/,
 # which is where the bot serves it from. Run it again after every pull that
-# changes web/.
+# changes shedry/.
 #
 # The build runs in a Node container, so the host needs no Node of its own:
 # podman if it answers, docker otherwise, and the host's own npm only when
@@ -12,9 +12,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-web="$root/web"
-out="$root/src/static/schedule"
-node_major="$(tr -d '[:space:]' <"$web/.node-version")"
+page="$root/shedry"
+out="$root/src/static/shedry"
+node_major="$(tr -d '[:space:]' <"$page/.node-version")"
 image="docker.io/library/node:${node_major}-alpine"
 build="npm ci --no-audit --no-fund && npm run build"
 
@@ -53,16 +53,16 @@ build_in_container() {
 
     # Docker creates a missing mount source owned by root; podman refuses one.
     mkdir -p "$out"
-    echo "Building the schedule page with $runtime in $image"
+    echo "Building Shedry with $runtime in $image"
     # label=disable rather than :z, so that on an SELinux host the source tree
     # keeps its own labels instead of being relabelled for containers.
     "$runtime" run --rm ${user[@]+"${user[@]}"} \
         --security-opt label=disable \
-        -v "$web:/repo/web" \
-        -v "$out:/repo/src/static/schedule" \
-        -w /repo/web \
+        -v "$page:/repo/shedry" \
+        -v "$out:/repo/src/static/shedry" \
+        -w /repo/shedry \
         -e HOME=/tmp \
-        -e npm_config_cache=/repo/web/.npm \
+        -e npm_config_cache=/repo/shedry/.npm \
         -e npm_config_update_notifier=false \
         "$image" sh -c "$build"
 }
@@ -86,8 +86,8 @@ build_on_host() {
         echo "Node $node_major or newer is needed to build the page, and this host has $(node --version)." >&2
         exit 1
     fi
-    echo "Building the schedule page with the host's npm (Node $(node --version))"
-    (cd "$web" && sh -c "$build")
+    echo "Building Shedry with the host's npm (Node $(node --version))"
+    (cd "$page" && sh -c "$build")
 }
 
 runtime="$(pick_runtime)"

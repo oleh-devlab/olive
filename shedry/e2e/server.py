@@ -1,5 +1,5 @@
 """
-The bot's own web app for the page tests: `ScheduleWebApp` and `ScheduleProvider`
+The bot's own web app for the page tests: `ShedryApp` and `ScheduleProvider`
 as the bot runs them, over a temporary data directory, serving the built page.
 
 What the bot has and a test cannot -- Discord's sign-in, the solver -- is stood
@@ -10,7 +10,7 @@ them run side by side. The schedule is never solved: the calendar shows none.
 
 Started by Playwright (`playwright.config.ts`), never by the bot:
 
-    python e2e/server.py ../src/static/schedule [port]
+    python e2e/server.py ../src/static/shedry [port]
 """
 
 import itertools
@@ -30,7 +30,7 @@ from aiohttp import web  # noqa: E402
 from core.web_auth import SessionSigner  # noqa: E402
 from modules import schedule_provider  # noqa: E402
 from modules.schedule_models import SolvedSchedule  # noqa: E402
-from modules.schedule_web import SESSION_COOKIE, ScheduleWebApp  # noqa: E402
+from modules.shedry_web import SESSION_COOKIE, ShedryApp  # noqa: E402
 
 
 def main(static_dir: Path, port: int):
@@ -42,7 +42,7 @@ def main(static_dir: Path, port: int):
     # provider was imported. Importing it makes the repo's (gitignored) data/
     # if there is none; nothing here reads or writes anything in it.
     with (
-        tempfile.TemporaryDirectory(prefix="olive-page-tests-") as data_dir,
+        tempfile.TemporaryDirectory(prefix="shedry-tests-") as data_dir,
         mock.patch.object(schedule_provider, "get_data_dir", return_value=Path(data_dir)),
         mock.patch.object(schedule_provider.channels_registry, "path", Path(data_dir) / "schedule_channels.json"),
     ):
@@ -72,7 +72,7 @@ def serve(static_dir: Path, port: int, data_dir: Path):
         return web.Response(text="ready")
 
     base_url = f"http://127.0.0.1:{port}"
-    app = ScheduleWebApp(
+    app = ShedryApp(
         provider=schedule_provider.ScheduleProvider(),
         oauth=None,
         signer=signer,

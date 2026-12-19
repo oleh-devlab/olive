@@ -36,14 +36,14 @@ import settings  # noqa: E402
 if not hasattr(settings, "channels"):
     settings.channels = {}
 
-import cogs.schedule.web as web_cog  # noqa: E402
+import cogs.schedule.shedry as shedry_cog  # noqa: E402
 from core.time_utils import tz  # noqa: E402
 from core.web_auth import OAuthError, SessionSigner  # noqa: E402
 from modules import schedule_provider  # noqa: E402
-from modules import schedule_web  # noqa: E402
+from modules import shedry_web  # noqa: E402
 from modules.schedule_models import ScheduleItem, SolvedSchedule  # noqa: E402
 from modules.schedule_validators import validate_task_creation_data  # noqa: E402
-from modules.schedule_web import SESSION_COOKIE, STATE_COOKIE, ScheduleWebApp  # noqa: E402
+from modules.shedry_web import SESSION_COOKIE, STATE_COOKIE, ShedryApp  # noqa: E402
 
 USER = 123456789012345678
 OTHER_USER = 876543210987654321
@@ -86,7 +86,7 @@ def row(**overrides) -> dict:
 
 def stand_in_page(directory: Path) -> Path:
     """
-    A page where the built one would be: the real page is built from web/ and
+    A page where the built one would be: the real page is built from shedry/ and
     is not in git, and what these tests check is how the server hands it out.
     """
     directory.mkdir(parents=True, exist_ok=True)
@@ -111,7 +111,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
         # Stands in for the engine, so no test here runs the solver.
         self.solve = mock.AsyncMock(return_value=SolvedSchedule())
 
-        app = ScheduleWebApp(
+        app = ShedryApp(
             provider=self.provider,
             oauth=self.oauth,
             signer=SessionSigner("test-secret", max_age_seconds=3600),
@@ -191,7 +191,7 @@ class TestSignIn(WebTestCase):
 
     async def test_discord_failing_comes_back_as_an_error(self):
         self.oauth.fail = True
-        with self.assertLogs("modules.schedule_web", "WARNING"):
+        with self.assertLogs("modules.shedry_web", "WARNING"):
             response = await self.sign_in()
         self.assertEqual(response.headers["Location"], "/?error=discord")
         self.assertEqual((await self.client.get("/api/me")).status, 401)
@@ -689,7 +689,7 @@ class TestSchedule(SignedInTestCase):
     async def test_any_other_failure_is_reported_without_its_insides(self):
         self.solve.side_effect = RuntimeError("/home/bot/data/123_schedule.json is broken")
 
-        with self.assertLogs(schedule_web.logger, "ERROR"):
+        with self.assertLogs(shedry_web.logger, "ERROR"):
             response = await self.client.get("/api/schedule")
 
         self.assertEqual(response.status, 500)
@@ -1169,10 +1169,10 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.bot = mock.Mock()
-        self.cog = web_cog.ScheduleWebServer(self.bot)
+        self.cog = shedry_cog.ShedryServer(self.bot)
         registry = FakeRegistry({USER: {"channel_id": 555, "tasks_channel_id": 556}})
         # Who may sign in is read off the registry, where a write lands off the provider.
-        for target, attribute in ((web_cog, "channels_registry"), (schedule_provider.ScheduleProvider, "channels")):
+        for target, attribute in ((shedry_cog, "channels_registry"), (schedule_provider.ScheduleProvider, "channels")):
             patcher = mock.patch.object(target, attribute, registry)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1180,7 +1180,7 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.page = Path(tmp.name)
-        patcher = mock.patch.object(schedule_web, "STATIC_DIR", stand_in_page(self.page))
+        patcher = mock.patch.object(shedry_web, "STATIC_DIR", stand_in_page(self.page))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1192,8 +1192,8 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
     async def test_without_oauth_credentials_nothing_listens(self):
         with (
             mock.patch.object(settings, "schedule_web_base_url", BASE_URL, create=True),
-            mock.patch.object(web_cog.token_registry, "get_discord_oauth", return_value=None),
-            self.assertLogs(web_cog.logger, "WARNING"),
+            mock.patch.object(shedry_cog.token_registry, "get_discord_oauth", return_value=None),
+            self.assertLogs(shedry_cog.logger, "WARNING"),
         ):
             await self.cog.cog_load()
         self.assertIsNone(self.cog.runner)
@@ -1202,12 +1202,12 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
         (self.page / "index.html").unlink()
         with (
             mock.patch.object(settings, "schedule_web_base_url", BASE_URL, create=True),
-            self.assertLogs(web_cog.logger, "ERROR") as logs,
+            self.assertLogs(shedry_cog.logger, "ERROR") as logs,
         ):
             await self.cog.cog_load()
 
         self.assertIsNone(self.cog.runner)
-        self.assertIn("scripts/build-web.sh", logs.output[0])
+        self.assertIn("scripts/build-shedry.sh", logs.output[0])
 
     async def test_once_configured_the_page_is_served_until_the_cog_unloads(self):
         port = unused_port()
@@ -1215,8 +1215,8 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(settings, "schedule_web_base_url", BASE_URL, create=True),
             mock.patch.object(settings, "schedule_web_host", "127.0.0.1", create=True),
             mock.patch.object(settings, "schedule_web_port", port, create=True),
-            mock.patch.object(web_cog.token_registry, "get_discord_oauth", return_value=("id", "secret")),
-            mock.patch.object(web_cog.token_registry, "get_web_session_secret", return_value="s"),
+            mock.patch.object(shedry_cog.token_registry, "get_discord_oauth", return_value=("id", "secret")),
+            mock.patch.object(shedry_cog.token_registry, "get_web_session_secret", return_value="s"),
         ):
             await self.cog.cog_load()
 
@@ -1230,8 +1230,8 @@ class TestCog(unittest.IsolatedAsyncioTestCase):
                 await http.get(f"http://127.0.0.1:{port}/")
 
     def test_only_an_owner_of_a_schedule_channel_may_sign_in(self):
-        self.assertTrue(web_cog.has_schedule_channel(USER))
-        self.assertFalse(web_cog.has_schedule_channel(OTHER_USER))
+        self.assertTrue(shedry_cog.has_schedule_channel(USER))
+        self.assertFalse(shedry_cog.has_schedule_channel(OTHER_USER))
 
     def test_a_write_redraws_the_owners_schedule_message(self):
         self.cog.redraw_schedule(USER)
