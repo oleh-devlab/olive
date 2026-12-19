@@ -1291,3 +1291,16 @@ class TestSettings(SignedInTestCase):
                 self.assertEqual(response.status, 400, await response.text())
                 self.assertIn("error", await response.json())
         self.assertEqual(self.provider.get_planning_days(USER), 14)
+
+    async def test_one_without_a_schedule_channel_has_nothing_to_set(self):
+        schedule_provider.channels_registry.save({})
+        response = await self.client.put("/api/settings/solver", json={"planning_days": 21})
+        self.assertEqual(response.status, 404, await response.text())
+
+    async def test_a_number_no_float_holds_is_refused_not_a_server_error(self):
+        response = await self.client.put(
+            "/api/settings/solver",
+            data='{"planning_days": 1' + "0" * 400 + "}",
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(response.status, 400, await response.text())

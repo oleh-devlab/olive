@@ -1071,7 +1071,12 @@ def _solver_setting(name: str, value: object) -> int | float:
     if name not in limits:
         raise ScheduleValidationError(f"There is no solver setting {name!r}.")
     # `True == 1`: it would pass for a number, and be stored as it came.
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    # An int is never infinite -- and one too big for a float would overflow being asked.
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+    ):
         raise ScheduleValidationError(f"'{name}' must be a number.")
     limit = limits[name]
     if name in ("packer_timeout", "gravity_timeout"):
@@ -1212,8 +1217,13 @@ class ScheduleProvider:
         entry = data.get(str(user_id))
         if entry is None:
             return False
-        before = self.solver_settings(user_id)
-        if all(before[name] == value for name, value in settled.items()):
+        # Against what is stored, not what is in force: one set to its default
+        # is the user's from then on, and stays when the operator moves the
+        # default; and a value stored in another type is stored again in its own.
+        if all(
+            name in entry and type(entry[name]) is type(value) and entry[name] == value
+            for name, value in settled.items()
+        ):
             return True
         entry.update(settled)
         self.save_channels(data)

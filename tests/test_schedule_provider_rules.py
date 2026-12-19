@@ -970,6 +970,34 @@ class TestSolverSettings(ProviderTestCase):
         with self.assertRaises(ScheduleValidationError):
             self.provider.update_schedule_settings(USER, {})
 
+    def test_each_takes_its_limits_themselves(self):
+        self.provider.update_schedule_settings(
+            USER, {"planning_days": 1, "priority_threshold": 0, "packer_timeout": 15, "gravity_timeout": 0.1}
+        )
+        self.assertEqual(self.provider.get_planning_days(USER), 1)
+        self.assertEqual(self.provider.get_priority_threshold(USER), 0)
+        self.provider.update_schedule_settings(USER, {"planning_days": 60, "priority_threshold": 10})
+        self.assertEqual(self.provider.get_planning_days(USER), 60)
+        # Seconds are stored as seconds, however they were spelt.
+        self.assertIsInstance(self.provider.get_timeouts(USER)["packer"], float)
+
+    def test_a_number_too_big_for_a_float_is_refused_as_such(self):
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.update_schedule_settings(USER, {"planning_days": 10**400})
+        with self.assertRaises(ScheduleValidationError):
+            self.provider.update_schedule_settings(USER, {"packer_timeout": 10**400})
+
+    def test_one_set_to_its_default_is_the_users_from_then_on(self):
+        with mock.patch.object(settings, "schedule_default_packer_timeout", 3.0, create=True):
+            self.provider.update_schedule_settings(USER, {"packer_timeout": 3})
+        with mock.patch.object(settings, "schedule_default_packer_timeout", 8.0, create=True):
+            self.assertEqual(self.provider.get_timeouts(USER)["packer"], 3.0)
+
+    def test_a_value_stored_in_another_type_is_stored_again_in_its_own(self):
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1, "planning_days": True}})
+        self.provider.update_schedule_settings(USER, {"planning_days": 1})
+        self.assertIs(type(schedule_provider.channels_registry.get(USER)["planning_days"]), int)
+
     def test_its_limits_are_the_operators(self):
         with (
             mock.patch.object(settings, "schedule_max_planning_days", 90, create=True),
@@ -986,7 +1014,7 @@ class TestSolverSettings(ProviderTestCase):
         self.assertIsInstance(self.provider.solver_settings(USER)["planning_days"], int)
 
     def test_a_setting_set_to_what_it_is_changes_nothing(self):
-        self.provider.update_schedule_settings(USER, {"planning_days": 21})
+        self.provider.update_schedule_settings(USER, {"planning_days": 21, "step_minutes": 1})
         before = schedule_provider.data_revision(USER)
         with mock.patch.object(self.provider, "save_channels") as save:
             self.assertTrue(self.provider.update_schedule_settings(USER, {"planning_days": 21, "step_minutes": 1}))
