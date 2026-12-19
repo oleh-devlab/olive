@@ -18,9 +18,57 @@ import { ApiError, api } from "./api";
 
 type Notice = { text: string; undo?: () => void };
 
+// GET /api/settings as last read: every group in one answer, read once for
+// all the sections -- on each opening of the window, and on coming back to the
+// tab with it open, since another tab, or Discord, may have changed them meanwhile.
+export interface SettingsRead {
+  data: Record<string, unknown> | null;
+  // Why reading them failed, if it did.
+  problem: string | null;
+  retry: () => void;
+}
+
+export function useSettingsRead(open: boolean, fail: (error: unknown) => void): SettingsRead {
+  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [reads, setReads] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    api<Record<string, unknown>>("GET", "/api/settings").then(
+      (answer) => {
+        if (!current) return;
+        setData(answer);
+        setProblem(null);
+      },
+      (error) => {
+        if (!current) return;
+        if (endsSession(error)) fail(error);
+        else setProblem(`The settings could not be read: ${messageOf(error)}`);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, reads, fail]);
+  useEffect(() => {
+    if (!open) return;
+    const again = () => {
+      if (document.visibilityState === "visible") setReads((count) => count + 1);
+    };
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, [open]);
+
+  return { data, problem, retry: () => setReads((count) => count + 1) };
+}
+
 export interface KeptSettingsOptions<S> {
-  // Whether the window is open: they are read again on each opening.
+  // Whether the window is open, for where what is answered is said.
   open: boolean;
+  // The settings as read for every section (`useSettingsRead`).
+  read: SettingsRead;
   // Where the group is in GET /api/settings, and where its limits are.
   key: string;
   limitsKey: string;
@@ -37,6 +85,7 @@ export interface KeptSettingsOptions<S> {
 
 export function useKeptSettings<S extends object, L>({
   open,
+  read,
   key,
   limitsKey,
   path,
@@ -45,49 +94,28 @@ export function useKeptSettings<S extends object, L>({
   fail,
   show = String,
 }: KeptSettingsOptions<S>) {
-  const [settings, setSettings] = useState<S | null>(null);
-  const [limits, setLimits] = useState<L | null>(null);
+  // What a write was answered with, over the read it was made after: a newer
+  // read is what the server holds since, and shows instead.
+  const [written, setWritten] = useState<{ over: SettingsRead["data"]; value: S } | null>(null);
+  const settings =
+    written && written.over === read.data ? written.value : ((read.data?.[key] as S | undefined) ?? null);
+  const limits = (read.data?.[limitsKey] as L | undefined) ?? null;
   const [notice, setNotice] = useState<Notice | null>(null);
-  // What went wrong that no field of its own can say: reading them, or a choice refused.
-  const [problem, setProblem] = useState<string | null>(null);
-  const [reads, setReads] = useState(0);
+  // A choice refused, which no field of its own can say -- over the read it
+  // was made after, like what was written; else why reading them failed.
+  const [refused, setRefused] = useState<{ over: SettingsRead["data"]; text: string } | null>(null);
+  const problem = (refused && refused.over === read.data ? refused.text : null) ?? read.problem;
+  // The read the writes are made over, for an answer that comes after a newer read.
+  const readNow = useRef(read.data);
+  useEffect(() => {
+    readNow.current = read.data;
+  }, [read.data]);
   // The last change written, which the next one waits for.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   // Whether the window is open, for what is answered after a change was sent.
   const shown = useRef(open);
   useEffect(() => {
     shown.current = open;
-  }, [open]);
-
-  // Read on each opening, and on coming back to the tab with it open: another
-  // tab, or Discord, may have changed them meanwhile.
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    api<Record<string, unknown>>("GET", "/api/settings").then(
-      (data) => {
-        if (!current) return;
-        setSettings(data[key] as S);
-        setLimits(data[limitsKey] as L);
-        setProblem(null);
-      },
-      (error) => {
-        if (!current) return;
-        if (endsSession(error)) fail(error);
-        else setProblem(`The settings could not be read: ${messageOf(error)}`);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [open, reads, fail, key, limitsKey]);
-  useEffect(() => {
-    if (!open) return;
-    const again = () => {
-      if (document.visibilityState === "visible") setReads((count) => count + 1);
-    };
-    document.addEventListener("visibilitychange", again);
-    return () => document.removeEventListener("visibilitychange", again);
   }, [open]);
 
   // What they are as last answered, for a change written after another to
@@ -119,7 +147,7 @@ export function useKeptSettings<S extends object, L>({
       const now = answer[key];
       const was = undo === undefined ? settingsNow.current?.[name] : undefined;
       settingsNow.current = now;
-      setSettings(now);
+      setWritten({ over: readNow.current, value: now });
       onChange();
       if (undo !== undefined) say({ text: `${what} is back to ${show(now[name])}.` });
       else if (was !== undefined && was !== now[name]) {
@@ -131,19 +159,21 @@ export function useKeptSettings<S extends object, L>({
     return write;
   }
 
+  const refuse = (error: unknown) => setRefused({ over: readNow.current, text: messageOf(error) });
+
   function putBack<K extends keyof S>(name: K, value: S[K], what: string) {
     setNotice(null);
-    set(name, value, what, value).catch((error) => setProblem(messageOf(error)));
+    set(name, value, what, value).catch(refuse);
   }
 
   // One chosen rather than typed, whose refusal no field of its own can say.
   // Settled once answered, taken or refused.
   function choose<K extends keyof S>(name: K, value: S[K], what: string): Promise<void> {
-    setProblem(null);
-    return set(name, value, what).catch((error) => setProblem(messageOf(error)));
+    setRefused(null);
+    return set(name, value, what).catch(refuse);
   }
 
-  return { settings, limits, notice, problem, set, choose, retry: () => setReads((count) => count + 1) };
+  return { settings, limits, notice, problem, set, choose, retry: read.retry };
 }
 
 // What a section shows until its settings are read: that they are being read,

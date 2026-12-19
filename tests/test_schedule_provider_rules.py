@@ -1090,3 +1090,62 @@ class TestRecalculationSettings(ProviderTestCase):
     def test_settings_used_as_written_say_nothing(self):
         self.operator(schedule_loop_update_seconds=600, schedule_min_recalculate_seconds=300)
         self.assertEqual(schedule_provider.recalculation_setup_problems(), [])
+
+
+class TestWhatTheMessageIsToldOf(ProviderTestCase):
+    """Every change to what the schedule message shows is announced by the provider, whoever wrote it."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(schedule_provider.channels_registry, "path", Path(tmp.name) / "channels.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1}})
+        self.told = []
+        self.addCleanup(schedule_provider.on_schedule_change(self.told.append))
+
+    def test_a_write_a_solve_reads_is_announced(self):
+        self.provider.add_task(USER, task())
+        self.assertEqual(self.told, [USER])
+
+    def test_one_nothing_shown_reads_is_not(self):
+        self.provider.add_folder(USER, "Work")
+        self.assertEqual(self.told, [])
+
+    def test_an_undo_putting_data_back_is_announced(self):
+        # The agent's revert, at its iteration limit or when cancelled, among them.
+        backup = self.provider.create_backup(USER)
+        self.provider.add_task(USER, task())
+        self.told.clear()
+
+        self.provider.restore_backup(USER, backup)
+
+        self.assertEqual(self.told, [USER])
+
+    def test_the_solver_s_and_the_recalculation_settings_are_announced(self):
+        self.provider.update_schedule_settings(USER, {"planning_days": 21})
+        self.provider.update_recalculation_settings(USER, {"recalculate_on_change": True})
+        self.assertEqual(self.told, [USER, USER])
+
+    def test_a_setting_set_to_what_it_is_is_not(self):
+        self.provider.update_recalculation_settings(USER, {"recalculate_on_change": False})
+        self.provider.update_recalculation_settings(USER, {"recalculate_on_change": False})
+        self.assertEqual(self.told, [USER])
+
+    def test_a_listener_that_fails_does_not_fail_the_write(self):
+        def broken(user_id):
+            raise RuntimeError("no Discord")
+
+        self.addCleanup(schedule_provider.on_schedule_change(broken))
+        with self.assertLogs(schedule_provider.logger, "ERROR"):
+            self.provider.add_task(USER, task())
+        self.assertEqual(len(self.provider.list_tasks(USER)), 1)
+
+    def test_one_that_stopped_listening_is_told_nothing(self):
+        heard = []
+        stop = schedule_provider.on_schedule_change(heard.append)
+        stop()
+        self.provider.add_task(USER, task())
+        self.assertEqual(heard, [])

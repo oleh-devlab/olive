@@ -1,5 +1,5 @@
 import { Choice, NumberSetting } from "./SettingsDialog";
-import { SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
+import { type SettingsRead, SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
 
 // The solver's settings, as `/schedule_channel settings` sets them in Discord:
 // kept on the server beside the user's channel, by the same rules there and
@@ -26,12 +26,15 @@ interface Limits {
 
 export function SolverSettings({
   open,
+  read,
   onChange,
   notify,
   fail,
 }: {
-  // Whether the window is open: it reads the settings again on each opening.
+  // Whether the window is open, for where what is answered is said.
   open: boolean;
+  // The settings as read for every section of the window.
+  read: SettingsRead;
   onChange: () => void;
   // The page's own line, for what is said once the window is closed.
   notify: (text: string, undo?: () => void) => void;
@@ -39,8 +42,9 @@ export function SolverSettings({
 }) {
   const kept = useKeptSettings<Solver, Limits>({
     open,
+    read,
     key: "solver",
-    limitsKey: "limits",
+    limitsKey: "solver_limits",
     path: "/api/settings/solver",
     onChange,
     notify,

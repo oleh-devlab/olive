@@ -26,7 +26,7 @@ import cogs.schedule.loop as loop  # noqa: E402
 import cogs.schedule.ui as ui  # noqa: E402
 from core.paged_message import BLANK_LABEL, PaginationView  # noqa: E402
 from modules.schedule_models import NOT_CALCULATED, ScheduleItem, SolvedSchedule  # noqa: E402
-from modules import schedule_formatter  # noqa: E402
+from modules import schedule_formatter, schedule_provider  # noqa: E402
 from tests.test_schedule_engine import keep_choices_apart  # noqa: E402
 
 DAY = datetime.date(2026, 8, 26)
@@ -213,14 +213,34 @@ class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
             await source.build_pages(42, None)
         source.update_interval.assert_called_with(42)
 
+    async def test_the_loop_dispatches_only_to_owners_whose_tick_it_is(self):
+        class Registry:
+            def iter_display_entries(self):
+                yield from [(1, 11, {"x": 1}), (2, 22, {"x": 2})]
+
+        cog = loop.ScheduleMessageLoop.__new__(loop.ScheduleMessageLoop)
+        cog.registry, cog.bot, cog.dispatch_pause = Registry(), mock.Mock(), 0
+        asked = []
+        cog.due = lambda owner_id, entry: asked.append((owner_id, entry)) or owner_id == 1
+
+        await cog.main_loop.coro(cog)
+
+        cog.bot.dispatch.assert_called_once_with("schedule_tick", 11)
+        self.assertEqual(asked, [(1, {"x": 1}), (2, {"x": 2})])
+
     def test_the_loop_ticks_for_a_user_only_when_their_timer_has_come_round(self):
         cog = loop.ScheduleMessageLoop.__new__(loop.ScheduleMessageLoop)
         with mock.patch.object(loop, "timer_due", side_effect=lambda user_id, **_: user_id == 1) as due:
-            self.assertEqual((cog.due(1), cog.due(2)), (True, False))
-        # Half a tick early still counts: the timer comes round at the tick nearest to it.
+            self.assertEqual((cog.due(1, {"a": 1}), cog.due(2, {"b": 2})), (True, False))
+        # Half a tick early still counts: the timer comes round at the tick nearest
+        # to it. And the entry the loop read for everyone is handed on, not read again.
         half_tick = cog.main_loop.seconds / 2
         self.assertEqual(
-            due.call_args_list, [mock.call(1, slack_seconds=half_tick), mock.call(2, slack_seconds=half_tick)]
+            due.call_args_list,
+            [
+                mock.call(1, slack_seconds=half_tick, stored={"a": 1}),
+                mock.call(2, slack_seconds=half_tick, stored={"b": 2}),
+            ],
         )
 
 
@@ -259,6 +279,30 @@ class TestWhatIsNotCurrent(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ui.OUTDATED_EMPTY_TEXT, pages[0].content)
         self.assertNotIn(ui.NO_ITEMS_TEXT, pages[0].content)
         self.assertTrue(pages[0].content.endswith(ui.OUTDATED_NOTE))
+
+
+class TestTheRedraw(unittest.TestCase):
+    """The cog redraws the message wherever the write came from: aimed at the schedule channel, where the message is."""
+
+    def setUp(self):
+        keep_choices_apart(self, {1: {}})
+        self.bot = mock.Mock()
+        self.cog = ui.ScheduleUI(self.bot)
+        self.cog.stop_listening = schedule_provider.on_schedule_change(self.cog.redraw)
+        self.addCleanup(self.cog.cog_unload)
+
+    def test_a_change_is_aimed_at_the_owner_s_schedule_channel(self):
+        schedule_provider._shown_changed(1)
+        self.bot.dispatch.assert_called_once_with("schedule_update", ui.provider.get_schedule_channel_id(1))
+
+    def test_someone_without_a_schedule_channel_has_nothing_to_redraw(self):
+        schedule_provider._shown_changed(2)
+        self.bot.dispatch.assert_not_called()
+
+    def test_unloaded_it_hears_nothing(self):
+        self.cog.cog_unload()
+        schedule_provider._shown_changed(1)
+        self.bot.dispatch.assert_not_called()
 
 
 class TestTheAgentsText(unittest.IsolatedAsyncioTestCase):

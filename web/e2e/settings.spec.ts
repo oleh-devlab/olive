@@ -260,6 +260,25 @@ function readAfterWrite(page: Page): Promise<{ outdated: boolean }> {
   });
 }
 
+test("the settings are read once for all the sections, on each opening", async ({ page }) => {
+  await open(page);
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET" && request.url().endsWith("/api/settings")) reads.push(request.url());
+  });
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await section(page, "Solver");
+  await expect(settings(page).getByRole("spinbutton", { name: "Days planned ahead" })).toBeVisible();
+  await section(page, "Recalculation");
+  await expect(settings(page).getByRole("switch", { name: "After changes" })).toBeVisible();
+  expect(reads).toHaveLength(1);
+
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect.poll(() => reads.length).toBe(2);
+});
+
 test.describe("when the schedule is recalculated", () => {
   const stored = (page: Page) =>
     page.evaluate(() => fetch("/api/settings").then((answer) => answer.json())) as Promise<{
@@ -346,6 +365,57 @@ test.describe("when the schedule is recalculated", () => {
     await editing(page).locator(".in-name").press("Enter");
     await expect(row(page, "Report")).toBeVisible();
     await expect(page.locator("header.bar")).not.toContainText("your data changed since");
+  });
+
+  test("the page reads the schedule again once the bot's timer has calculated it anew", async ({ page }) => {
+    await page.clock.install();
+    await page.clock.resume();
+    // A solve made as the page opens, which the bot's timer makes again in ten minutes.
+    const solvedAt = new Date().toISOString();
+    let reads = 0;
+    await page.route("**/api/schedule", (route) => {
+      reads += 1;
+      return route.fulfill({
+        json: {
+          computed_at: solvedAt,
+          status: "OPTIMAL",
+          solve_time: 0.1,
+          planning_days: 3,
+          items: [],
+          skipped_task_ids: [],
+          skipped_routines: [],
+          update_seconds: 600,
+          outdated: false,
+        },
+      });
+    });
+    await open(page);
+    await expect.poll(() => reads).toBe(1);
+
+    // Nothing is read before it is due: no poll.
+    await page.clock.fastForward(590_000);
+    expect(reads).toBe(1);
+
+    await page.clock.fastForward(20_000);
+    await expect.poll(() => reads).toBe(2);
+  });
+
+  test("Recalculate says why it stands out, and nothing of the kind while it calculates", async ({ page }) => {
+    await open(page);
+    await addTask(page, "Report", 30);
+    await expect(recalculate(page)).toHaveAttribute("title", /Your data changed after this calculation/);
+
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    await page.route("**/api/schedule/recalculate", async (route) => {
+      await answered;
+      await route.continue();
+    });
+    await recalculate(page).click();
+    const calculating = page.getByRole("button", { name: "Calculating…" });
+    await expect(calculating).not.toHaveAttribute("title");
+    answer();
+    await expect(recalculate(page)).toHaveAttribute("title", "Recalculate");
   });
 
   test("a switch flipped twice shows the last flip while the first is answered", async ({ page }) => {

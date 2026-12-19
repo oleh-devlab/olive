@@ -55,14 +55,17 @@ class PersonalChannelLoopCog(commands.Cog):
     # The interval here is a placeholder — `__init__` overrides it per instance.
     @tasks.loop(seconds=3600)
     async def main_loop(self):
-        for owner_id, channel_id in self.registry.iter_display_channels():
-            if not self.due(owner_id):
+        # The registry read once a tick, and each owner's entry handed to `due`:
+        # a module's settings are kept there, and would otherwise be read from
+        # the file again for every owner, on every tick.
+        for owner_id, channel_id, entry in self.registry.iter_display_entries():
+            if not self.due(owner_id, entry):
                 continue
             self.bot.dispatch(self.update_event, channel_id)
             await asyncio.sleep(self.dispatch_pause)
 
-    def due(self, owner_id: int) -> bool:
-        """Whether this tick is one for this owner: every tick is, unless a module says otherwise."""
+    def due(self, owner_id: int, entry: dict) -> bool:
+        """Whether this tick is one for this owner, whose registry entry is `entry`: every tick is, unless a module says otherwise."""
         return True
 
     async def prepare(self):

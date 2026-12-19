@@ -71,7 +71,7 @@ class ScheduleWebServer(commands.Cog):
             signer=SessionSigner(secret, max_age_seconds=int(session_days * 24 * 3600)),
             base_url=base_url,
             is_allowed=has_schedule_channel,
-            on_change=self.redraw_schedule,
+            redraw=self.redraw_schedule,
             update_interval=lambda user_id: update_interval(self.bot, user_id),
         ).make_app()
 

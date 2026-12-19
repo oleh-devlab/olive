@@ -60,10 +60,36 @@ def on_data_change(listener: Callable[[int], None]):
     _change_listeners.append(listener)
 
 
+# Called with the user's id whenever what their schedule message shows may
+# have changed: anything a solve reads, and when it is solved again on its own.
+# The schedule cog listens here and redraws the message -- one place for it,
+# whoever wrote: a command, the agent, the web page or the routine's skip
+# button, none of which has to remember to.
+_shown_listeners: list[Callable[[int], None]] = []
+
+
+def on_schedule_change(listener: Callable[[int], None]) -> Callable[[], None]:
+    """Listen for changes to what the user's schedule message shows; returns what stops listening."""
+    _shown_listeners.append(listener)
+    return lambda: _shown_listeners.remove(listener)
+
+
+def _shown_changed(user_id: int):
+    # A copy: a listener may stop listening as it is told.
+    for listener in _shown_listeners.copy():
+        try:
+            listener(int(user_id))
+        except Exception:
+            # The write already landed: a message redrawn on the next tick
+            # instead of now is no reason to fail it.
+            logger.exception("Could not announce a schedule change for user %s", user_id)
+
+
 def _data_changed(user_id: int):
     _revisions[int(user_id)] += 1
     for listener in _change_listeners:
         listener(int(user_id))
+    _shown_changed(user_id)
 
 
 def _solver_inputs(data: dict) -> list:
@@ -1315,13 +1341,15 @@ class ScheduleProvider:
         _data_changed(user_id)
         return True
 
-    def recalculation_settings(self, user_id: int) -> dict:
+    def recalculation_settings(self, user_id: int, stored: dict | None = None) -> dict:
         """When the user's schedule is solved again on its own, each as they set it or at its default.
 
         A timer stored before the operator moved its limits is read within
         them: the limits are there for everyone's wait on the solver.
+        `stored` is the user's registry entry when it was read already --
+        the loop reads it for every user at once.
         """
-        stored = self.get_settings(user_id)
+        stored = self.get_settings(user_id) if stored is None else stored
         chosen = {}
         # One stored as anything but its own type -- a hand edit -- reads as
         # not set: the solver's timer must not hang on a word in a file.
@@ -1358,6 +1386,8 @@ class ScheduleProvider:
             return True
         entry.update(settled)
         self.save_channels(data)
+        # The message says how it is recalculated, and one turned on may solve it now.
+        _shown_changed(user_id)
         return True
 
     def create_backup(self, user_id: int) -> dict:

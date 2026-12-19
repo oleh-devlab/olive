@@ -232,7 +232,7 @@ class ScheduleWebApp:
         signer: SessionSigner,
         base_url: str,
         is_allowed: Callable[[int], bool],
-        on_change: Callable[[int], None],
+        redraw: Callable[[int], None],
         static_dir: Path | None = None,
         get_schedule: Callable[..., Awaitable[SolvedSchedule]] | None = None,
         update_interval: Callable[[int], float | None] = lambda user_id: None,
@@ -244,7 +244,10 @@ class ScheduleWebApp:
         self.origin = _origin_of(self.base_url)
         self.secure_cookies = self.base_url.startswith("https://")
         self.is_allowed = is_allowed
-        self.on_change = on_change
+        # Redraws the owner's Discord message after a solve forced here, which
+        # changes no data: every write redraws it through the provider
+        # (`on_schedule_change`), wherever it came from.
+        self.redraw = redraw
         self.static_dir = static_dir or STATIC_DIR
         self.get_schedule = get_schedule or get_solved_schedule
         # How often the bot solves a user's schedule again on its own, in
@@ -359,19 +362,13 @@ class ScheduleWebApp:
         except ValueError:
             raise _error(web.HTTPBadRequest, "The request body is not valid JSON.") from None
 
-    def _changed(self, user_id: int):
-        """Tells the owner's Discord message a write landed, whatever it changed.
-
-        One that changed nothing a solve reads -- a folder, a description --
-        costs nothing there: the engine hands back the solve it kept, and the
-        message is edited only when its text differs.
-        """
+    def _redraw(self, user_id: int):
         try:
-            self.on_change(user_id)
+            self.redraw(user_id)
         except Exception:
-            # The write already landed; a schedule redrawn on the next tick
+            # The solve is made and kept; a message redrawn on the next tick
             # instead of now is no reason to tell the browser it failed.
-            logger.exception("Could not announce a schedule change for user %s", user_id)
+            logger.exception("Could not redraw the schedule of user %s", user_id)
 
     @staticmethod
     def _redirect(location: str) -> web.Response:
@@ -460,7 +457,7 @@ class ScheduleWebApp:
         return web.json_response(
             {
                 "solver": self.provider.solver_settings(user_id),
-                "limits": solver_setting_limits(),
+                "solver_limits": solver_setting_limits(),
                 "recalculation": self.provider.recalculation_settings(user_id),
                 "recalculation_limits": recalculation_limits(),
             }
@@ -477,7 +474,6 @@ class ScheduleWebApp:
         with _as_http_errors():
             if not self.provider.update_schedule_settings(user_id, _object(body)):
                 raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
-        self._changed(user_id)
         return web.json_response({"solver": self.provider.solver_settings(user_id)})
 
     async def set_recalculation_settings(self, request: web.Request) -> web.Response:
@@ -492,7 +488,6 @@ class ScheduleWebApp:
         with _as_http_errors():
             if not self.provider.update_recalculation_settings(user_id, _object(body)):
                 raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
-        self._changed(user_id)
         return web.json_response({"recalculation": self.provider.recalculation_settings(user_id)})
 
     async def schedule(self, request: web.Request) -> web.Response:
@@ -508,7 +503,7 @@ class ScheduleWebApp:
 
         # The Discord message redraws from the solve just made: the engine keeps
         # it, and nothing has changed since, so that costs no second solve.
-        self._changed(user_id)
+        self._redraw(user_id)
         return web.json_response(schedule_to_json(schedule, self.update_interval(user_id)))
 
     async def _solved(self, user_id: int, force: bool) -> SolvedSchedule:
@@ -572,7 +567,6 @@ class ScheduleWebApp:
         with _as_http_errors():
             item = self.provider.create(user_id, kind.kind, read_fields(kind.kind, row))
 
-        self._changed(user_id)
         return web.json_response(kind.to_dict(item), status=201)
 
     async def update_item(self, kind: ItemKind, request: web.Request) -> web.Response:
@@ -604,9 +598,6 @@ class ScheduleWebApp:
             fields = read_fields(kind.kind, changes, current)
             item = self.provider.update(user_id, kind.kind, item_id, fields, base)
 
-        # An edit that changed nothing wrote nothing, and has nothing to tell.
-        if kind.to_dict(item) != kind.to_dict(current):
-            self._changed(user_id)
         return web.json_response(kind.to_dict(item))
 
     async def delete_item(self, kind: ItemKind, request: web.Request) -> web.Response:
@@ -616,7 +607,6 @@ class ScheduleWebApp:
         if not getattr(self.provider, f"remove_{kind.kind}")(user_id, item_id):
             raise _error(web.HTTPNotFound, f"{kind.noun} {item_id} not found.")
 
-        self._changed(user_id)
         return web.Response(status=204)
 
     async def spend_task(self, request: web.Request) -> web.Response:
@@ -635,7 +625,6 @@ class ScheduleWebApp:
         except ValueError as e:
             raise _error(web.HTTPBadRequest, str(e)) from None
 
-        self._changed(user_id)
         return web.json_response({"completed": completed, "remaining_min": remaining})
 
     async def file_task(self, request: web.Request) -> web.Response:
@@ -655,7 +644,6 @@ class ScheduleWebApp:
                 raise ScheduleValidationError("'folder_id' is required: a folder's id, or null for none.")
             task = self.provider.update_task(user_id, task_id, {"folder_id": _whole_number(body, "folder_id")})
 
-        self._changed(user_id)
         return web.json_response(task_to_dict(task))
 
     async def place_folder(self, request: web.Request) -> web.Response:
@@ -686,7 +674,6 @@ class ScheduleWebApp:
             else:
                 folders = self.provider.place_folder(user_id, folder_id, before=_whole_number(body, "before"))
 
-        self._changed(user_id)
         return web.json_response({"folders": [folder_to_dict(f) for f in folders]})
 
     async def skip_routine(self, request: web.Request) -> web.Response:
@@ -704,5 +691,4 @@ class ScheduleWebApp:
         if not self.provider.skip_routine(user_id, routine_id, resume_after):
             raise _error(web.HTTPNotFound, f"Routine {routine_id} not found.")
 
-        self._changed(user_id)
         return web.json_response(routine_to_dict(self.provider.get_routine(user_id, routine_id)))

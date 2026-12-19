@@ -108,7 +108,10 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
         self.provider = schedule_provider.ScheduleProvider()
         self.oauth = FakeOAuth()
         self.allowed = {USER, OTHER_USER}
+        # Whose Discord message is redrawn: after a write, through the provider,
+        # as the schedule cog hears it -- and after a forced solve, by the app.
         self.redrawn = []
+        self.addCleanup(schedule_provider.on_schedule_change(self.redrawn.append))
         # Stands in for the engine, so no test here runs the solver.
         self.solve = mock.AsyncMock(return_value=SolvedSchedule())
 
@@ -118,7 +121,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
             signer=SessionSigner("test-secret", max_age_seconds=3600),
             base_url=self.base_url,
             is_allowed=lambda user_id: user_id in self.allowed,
-            on_change=self.redrawn.append,
+            redraw=self.redrawn.append,
             static_dir=stand_in_page(Path(tmp.name) / "page"),
             get_schedule=self.solve,
             update_interval=lambda user_id: 600.0,
@@ -442,6 +445,7 @@ class TestTaskTable(WebTestCase):
         self.provider.update_task(USER, task_id, {"duration": datetime.timedelta(minutes=90)})
         [listed] = await self.tasks()
         revision = schedule_provider.data_revision(USER)
+        self.redrawn.clear()
 
         # What an edit may not change is no change either.
         response = await self.edit(f"/api/tasks/{task_id}", listed, {"id": 99})
@@ -1126,7 +1130,8 @@ class TestFolders(SignedInTestCase):
         self.assertEqual(response.status, 200, await response.text())
         self.assertEqual(await response.json(), {"folders": [garden, work, home]})
         self.assertEqual(await self.folders(), [garden, work, home])
-        self.assertEqual(self.redrawn, [USER])
+        # A folder's place is nothing the Discord message shows.
+        self.assertEqual(self.redrawn, [])
 
         response = await self.client.put(f"/api/folders/{garden['id']}/place", json={"before": None})
         self.assertEqual(await self.folders(), [work, home, garden])
@@ -1275,8 +1280,8 @@ class TestSettings(SignedInTestCase):
         self.assertEqual(response.status, 200)
         body = await response.json()
         self.assertEqual(body["solver"]["planning_days"], 14)
-        self.assertEqual(body["limits"]["planning_days"], {"min": 1, "max": 60})
-        self.assertEqual(body["limits"]["step_minutes"]["choices"], [1, 5, 15])
+        self.assertEqual(body["solver_limits"]["planning_days"], {"min": 1, "max": 60})
+        self.assertEqual(body["solver_limits"]["step_minutes"]["choices"], [1, 5, 15])
 
     async def test_one_set_is_kept_and_the_discord_message_told(self):
         self.redrawn.clear()

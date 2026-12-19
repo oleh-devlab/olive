@@ -206,11 +206,14 @@ def keep_choices_apart(test: unittest.TestCase, choices: dict[int, dict]):
 
 
 def forget_every_solve(test: unittest.TestCase):
-    """Start the test with no solve kept, none running and no data written."""
+    """Start the test with no solve kept, none running and no data written -- and
+    the timers running, as they do while the loop is loaded."""
     for state in (engine._last_solves, engine._failures, engine._running, schedule_provider._revisions):
         patcher = mock.patch.dict(state, clear=True)
         patcher.start()
         test.addCleanup(patcher.stop)
+    engine.run_timers(True)
+    test.addCleanup(engine.run_timers, False)
 
 
 class TestTheRecordingHook(unittest.IsolatedAsyncioTestCase):
@@ -750,6 +753,21 @@ class TestTheTimer(SolveTestCase):
 
         self.assertEqual(self.solver.calls, 0)
         self.assertEqual(schedule, engine._last_solves[USER].schedule)
+
+    async def test_without_the_loop_no_timer_comes_round(self):
+        # Blacklisted: what the user is shown says it is not recalculated on a
+        # timer, and nothing solves it as if it were.
+        engine.run_timers(False)
+
+        self.assertFalse(engine.timer_due(USER))
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(schedule.status, NOT_CALCULATED)
+        self.assertEqual(self.solver.calls, 0)
+
+    def test_the_loop_may_hand_in_what_it_read_for_everyone_at_once(self):
+        with mock.patch.object(schedule_provider.channels_registry, "load", side_effect=AssertionError("read")):
+            self.assertFalse(engine.timer_due(USER, stored={"recalculate_on_timer": False}))
 
     def test_a_timer_kept_from_before_the_operator_moved_its_limits_is_read_within_them(self):
         now = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=tz)

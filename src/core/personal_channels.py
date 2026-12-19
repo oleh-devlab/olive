@@ -135,10 +135,16 @@ class PersonalChannelRegistry:
 
     def iter_display_channels(self):
         """Yield `(owner_id, display_channel_id)` for every registered entry."""
+        for owner_id, channel_id, _ in self.iter_display_entries():
+            yield owner_id, channel_id
+
+    def iter_display_entries(self):
+        """Yield `(owner_id, display_channel_id, entry)` for every registered entry, the file read once:
+        what is kept beside the channel ids -- an owner's settings -- with no read of its own each."""
         for owner_id_str, entry in self.load().items():
             channel_id = entry.get(self.display_key)
             if channel_id:
-                yield int(owner_id_str), channel_id
+                yield int(owner_id_str), channel_id, entry
 
     def iter_management_channels(self):
         """Yield `(owner_id, management_channel_id)` for every registered entry."""

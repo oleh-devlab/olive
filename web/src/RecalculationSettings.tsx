@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 
 import { formatSeconds } from "./dates";
 import { NumberSetting, Switch } from "./SettingsDialog";
-import { SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
+import { type SettingsRead, SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
 
 // When the schedule is worked out again without being asked, as
 // `/schedule_channel recalculation` sets it in Discord: kept on the server
@@ -26,12 +26,15 @@ const onOff = (value: unknown): string =>
 
 export function RecalculationSettings({
   open,
+  read,
   onChange,
   notify,
   fail,
 }: {
-  // Whether the window is open: it reads the settings again on each opening.
+  // Whether the window is open, for where what is answered is said.
   open: boolean;
+  // The settings as read for every section of the window.
+  read: SettingsRead;
   // Told of every change the server took: one turned on may work the schedule out now.
   onChange: () => void;
   // The page's own line, for what is said once the window is closed.
@@ -40,6 +43,7 @@ export function RecalculationSettings({
 }) {
   const kept = useKeptSettings<Recalculation, Limits>({
     open,
+    read,
     key: "recalculation",
     limitsKey: "recalculation_limits",
     path: "/api/settings/recalculation",

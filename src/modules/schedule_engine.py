@@ -47,6 +47,19 @@ _last_solves: dict[int, _Solve] = {}
 _failures: dict[int, _Failure] = {}
 _running: dict[int, asyncio.Task] = {}
 
+# Whether the loop that runs the timers is loaded (`run_timers`): without it a
+# timer never comes round, whatever the user set -- the schedule message and the
+# page then say it is not recalculated on a timer, and that holds.
+_timers_run = threading.Event()
+
+
+def run_timers(running: bool):
+    if running:
+        _timers_run.set()
+    else:
+        _timers_run.clear()
+
+
 # What ends the solver early for the user it is running for: set by a write to
 # their data, which makes the answer it is working on one nobody will be shown.
 # A solve can take minutes, and they are minutes of every other user's wait too.
@@ -328,8 +341,12 @@ def _tried_since_start(client_ID: int) -> bool:
 def _timer_came_round(
     client_ID: int, chosen: dict, now: datetime.datetime | None = None, slack_seconds: float = 0.0
 ) -> bool:
-    """Whether the time the user set has passed since their last attempt -- at once with none since the start."""
-    if not chosen["recalculate_on_timer"]:
+    """Whether the time the user set has passed since their last attempt -- at once with none since the start.
+
+    Never while the loop running the timers is not (`run_timers`): blacklisted,
+    there are none, and what the user is shown says so.
+    """
+    if not chosen["recalculate_on_timer"] or not _timers_run.is_set():
         return False
     if not _tried_since_start(client_ID):
         return True
@@ -424,7 +441,9 @@ async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedS
             return solve.schedule
 
 
-def timer_due(client_ID: int, now: datetime.datetime | None = None, slack_seconds: float = 0.0) -> bool:
+def timer_due(
+    client_ID: int, now: datetime.datetime | None = None, slack_seconds: float = 0.0, stored: dict | None = None
+) -> bool:
     """Whether the user's timer has come round: the loop then solves their schedule anew.
 
     Never for a user whose schedule is not recalculated on a timer, nor while
@@ -436,9 +455,10 @@ def timer_due(client_ID: int, now: datetime.datetime | None = None, slack_second
     lock for its whole timeout.
 
     `slack_seconds` is how much early still counts: the loop's half a tick,
-    so that a timer comes round at the tick nearest to it.
+    so that a timer comes round at the tick nearest to it. `stored` is the
+    user's registry entry, when the loop has read it for everyone at once.
     """
     if client_ID in _running:
         return False
-    chosen = ScheduleProvider().recalculation_settings(client_ID)
+    chosen = ScheduleProvider().recalculation_settings(client_ID, stored)
     return _timer_came_round(client_ID, chosen, now, slack_seconds)

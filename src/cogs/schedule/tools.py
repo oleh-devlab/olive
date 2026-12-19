@@ -31,18 +31,6 @@ class AutoSchedule(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    def redraw_schedule(self, user_id: int):
-        """Tells the user's schedule message their data changed, after any write.
-
-        The commands are used in the tasks channel; the message lives in the
-        schedule one, so the update has to be aimed there. It is solved again
-        if the user has it recalculated after changes, else marked as out of
-        date -- and a write that changed nothing a solve reads changes nothing.
-        """
-        schedule_channel_id = provider.get_schedule_channel_id(user_id)
-        if schedule_channel_id:
-            self.bot.dispatch("schedule_update", schedule_channel_id)
-
     @commands.slash_command(test_guilds=settings.guilds, description=phrases_cmd.get("cmd_task_desc", "Manage tasks"))
     async def task(self, inter: disnake.ApplicationCommandInteraction):
         pass
@@ -90,7 +78,6 @@ class AutoSchedule(commands.Cog):
                 depends_on=depends_on,
             )
             new_id = provider.add_task(inter.author.id, new_task)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Task '{name}' added successfully with ID {new_id}.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
@@ -105,7 +92,6 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
         removed = provider.remove_task(inter.author.id, task_id)
-        self.redraw_schedule(inter.author.id)
         if removed:
             await inter.edit_original_response(f"Task {task_id} removed successfully.")
         else:
@@ -133,7 +119,6 @@ class AutoSchedule(commands.Cog):
         await inter.response.defer(ephemeral=True)
         try:
             is_completed, remaining = provider.spend_task_time(inter.author.id, task_id, minutes)
-            self.redraw_schedule(inter.author.id)
             if is_completed:
                 await inter.edit_original_response(
                     f"Subtracted {minutes} min. Task fully completed and moved to history!"
@@ -187,7 +172,6 @@ class AutoSchedule(commands.Cog):
             )
 
             provider.update_task(inter.author.id, task_id, updates)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Task {task_id} updated successfully.")
         except ScheduleItemNotFoundError:
             await inter.edit_original_response(f"Task {task_id} not found.")
@@ -232,7 +216,6 @@ class AutoSchedule(commands.Cog):
     async def task_clear_history(self, inter: disnake.ApplicationCommandInteraction):
         await inter.response.defer(ephemeral=True)
         count = provider.clear_completed_tasks(inter.author.id)
-        self.redraw_schedule(inter.author.id)
         if count > 0:
             await inter.edit_original_response(f"Successfully cleared {count} completed tasks from history.")
         else:
@@ -275,7 +258,6 @@ class AutoSchedule(commands.Cog):
 
             block = validate_timeblock_creation_data(start_time, end_time, repeat, name, wd_list)
             provider.add_time_block(inter.author.id, block)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Timeblock added: {start_time} to {end_time}.")
         except Exception as e:
             await inter.edit_original_response(f"Error: {e!s}")
@@ -321,7 +303,6 @@ class AutoSchedule(commands.Cog):
                 return await inter.edit_original_response("Nothing to change: name at least one field to edit.")
 
             provider.update_time_block(inter.author.id, block_id, updates)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Timeblock {block_id} updated.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
@@ -339,7 +320,6 @@ class AutoSchedule(commands.Cog):
         await inter.response.defer(ephemeral=True)
         try:
             success = provider.remove_time_block(inter.author.id, block_id)
-            self.redraw_schedule(inter.author.id)
             if success:
                 await inter.edit_original_response(f"Timeblock {block_id} removed.")
             else:
@@ -408,7 +388,6 @@ class AutoSchedule(commands.Cog):
                 depends_on=depends_on,
             )
             provider.add_routine(inter.author.id, r)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Fixed routine '{name}' added successfully.")
         except Exception as e:
             await inter.edit_original_response(f"Error: {e!s}")
@@ -432,7 +411,6 @@ class AutoSchedule(commands.Cog):
         try:
             resume_date = validate_skip_routine_data(days=days, resume_after=resume_after)
             success = provider.skip_routine(inter.author.id, routine_id, resume_date)
-            self.redraw_schedule(inter.author.id)
             if success:
                 await inter.edit_original_response(
                     f"Routine {routine_id} skipped. resume_after date set to {resume_date.strftime('%d.%m.%Y')}."
@@ -491,7 +469,6 @@ class AutoSchedule(commands.Cog):
                 depends_on=depends_on,
             )
             provider.add_routine(inter.author.id, r)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Flexible routine '{name}' added successfully.")
         except Exception as e:
             await inter.edit_original_response(f"Error: {e!s}")
@@ -534,7 +511,6 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
         removed = provider.remove_routine(inter.author.id, routine_id)
-        self.redraw_schedule(inter.author.id)
         if removed:
             await inter.edit_original_response(f"Routine {routine_id} removed successfully.")
         else:
@@ -590,7 +566,6 @@ class AutoSchedule(commands.Cog):
             )
 
             provider.update_routine(inter.author.id, routine_id, updates)
-            self.redraw_schedule(inter.author.id)
             await inter.edit_original_response(f"Routine {routine_id} updated successfully.")
         except ScheduleItemNotFoundError:
             await inter.edit_original_response(f"Routine {routine_id} not found.")
@@ -721,31 +696,27 @@ class AutoSchedule(commands.Cog):
             )
             if value is not None
         }
-        if not changes:
-            return await inter.edit_original_response("Please provide at least one setting to update.")
-        try:
-            success = provider.update_schedule_settings(inter.author.id, changes)
-        except ScheduleValidationError as e:
-            return await inter.edit_original_response(str(e))
-        if success:
-            msg = "Schedule settings updated:\n"
-            if planning_days is not None:
-                msg += f"- Planning horizon: {planning_days} days\n"
-            if priority_threshold is not None:
-                msg += f"- Priority threshold: {priority_threshold}\n"
-            if packer_timeout is not None:
-                msg += f"- Packer timeout: {packer_timeout}s\n"
-            if gravity_timeout is not None:
-                msg += f"- Gravity timeout: {gravity_timeout}s\n"
-            if step_minutes is not None:
-                msg += f"- Time step: {step_minutes} min\n"
-            await inter.edit_original_response(msg)
+        no_channel = "You don't have a schedule channel yet. Please use `/schedule_channel create` first."
+        if provider.channels.get(inter.author.id) is None:
+            return await inter.edit_original_response(no_channel)
+        if changes:
+            try:
+                success = provider.update_schedule_settings(inter.author.id, changes)
+            except ScheduleValidationError as e:
+                return await inter.edit_original_response(str(e))
+            if not success:
+                return await inter.edit_original_response(no_channel)
 
-            self.redraw_schedule(inter.author.id)
-        else:
-            await inter.edit_original_response(
-                "You don't have a schedule channel yet. Please use `/schedule_channel create` first."
-            )
+        # Asked with nothing to set, it says what is set, as `recalculation` does.
+        chosen = provider.solver_settings(inter.author.id)
+        await inter.edit_original_response(
+            ("Schedule settings updated:\n" if changes else "Schedule settings:\n")
+            + f"- Planning horizon: {chosen['planning_days']} days\n"
+            + f"- Priority threshold: {chosen['priority_threshold']}\n"
+            + f"- Packer timeout: {chosen['packer_timeout']}s\n"
+            + f"- Gravity timeout: {chosen['gravity_timeout']}s\n"
+            + f"- Time step: {chosen['step_minutes']} min"
+        )
 
     @schedule_channel.sub_command(
         name="recalculation",
@@ -799,9 +770,6 @@ class AutoSchedule(commands.Cog):
                 return await inter.edit_original_response(str(e))
             if not success:
                 return await inter.edit_original_response(no_channel)
-            # The message says how often it is solved again, and one turned on
-            # may solve it now.
-            self.redraw_schedule(inter.author.id)
 
         # Asked with nothing to set, it says what is set.
         chosen = provider.recalculation_settings(inter.author.id)

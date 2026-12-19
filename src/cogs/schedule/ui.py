@@ -20,7 +20,7 @@ from modules.schedule_pagination import (
     paginate_days,
     trim_to_whole_lines,
 )
-from modules.schedule_provider import ScheduleProvider
+from modules.schedule_provider import ScheduleProvider, on_schedule_change
 from modules.schedule_timeline import group_into_days
 
 logger = logging.getLogger(__name__)
@@ -256,6 +256,21 @@ class ScheduleUI(commands.Cog):
         # buttons cannot be registered this way — their custom_ids carry a
         # routine id and a date — so they go through the listener below.
         self.bot.add_view(PaginationView.for_source(SchedulePageSource))
+        # Every write that changes what the message shows, whoever made it,
+        # redraws it: the one place this is done.
+        self.stop_listening = on_schedule_change(self.redraw)
+
+    def cog_unload(self):
+        stop_listening = getattr(self, "stop_listening", None)
+        self.stop_listening = None
+        if stop_listening is not None:
+            stop_listening()
+
+    def redraw(self, user_id: int):
+        """Aims the update at the user's schedule channel, where the message is -- not where they wrote from."""
+        channel_id = provider.get_schedule_channel_id(user_id)
+        if channel_id:
+            self.bot.dispatch("schedule_update", channel_id)
 
     @commands.Cog.listener("on_button_click")
     async def handle_skip_button(self, interaction: disnake.MessageInteraction):
@@ -301,29 +316,23 @@ class ScheduleUI(commands.Cog):
             )
             return
 
-        provider.skip_routine(user_id, routine_id, resume_after_date)
-
+        # The button that was just used is greyed out first, so it cannot be
+        # pressed twice -- and before the skip, whose redraw of the message
+        # (`on_schedule_change`, solved again or marked out of date as the user
+        # chose) would otherwise race this edit and could lose to it.
         current_view = controller.last_view
-        if not current_view:
-            await self.send_followup(interaction, "View state not found, wait for update.")
-            return
+        if current_view:
+            for child in current_view.children:
+                if getattr(child, "custom_id", None) == custom_id:
+                    child.disabled = True
+                    break
+            try:
+                await interaction.edit_original_response(view=current_view)
+            except Exception as e:
+                logger.debug("Failed to grey out the skip button: %s", e)
 
-        # The button that was just used is greyed out at once, so it cannot be
-        # pressed twice while the message is redrawn as of any change: solved
-        # again if the user's schedule is recalculated after changes, else
-        # marked as out of date.
-        for child in current_view.children:
-            if getattr(child, "custom_id", None) == custom_id:
-                child.disabled = True
-                break
-
-        try:
-            await interaction.edit_original_response(view=current_view)
-            await interaction.followup.send(f"Routine {routine_id} skipped.", ephemeral=True)
-        except Exception as e:
-            logger.debug("Failed to update message after skipping a routine: %s", e)
-
-        self.bot.dispatch("schedule_update", interaction.channel_id)
+        provider.skip_routine(user_id, routine_id, resume_after_date)
+        await self.send_followup(interaction, f"Routine {routine_id} skipped.")
 
     async def send_followup(self, interaction: disnake.MessageInteraction, text: str):
         try:

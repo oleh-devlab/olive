@@ -110,7 +110,7 @@ def serve(static_dir: Path, port: int, data_dir: Path):
         signer=signer,
         base_url=base_url,
         is_allowed=lambda user_id: user_id in users,
-        on_change=lambda user_id: None,
+        redraw=lambda user_id: None,
         static_dir=static_dir,
         get_schedule=unsolved,
     ).make_app()

@@ -22,6 +22,7 @@ import { createPointer } from "./pointing";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Choice, SettingsDialog, Switch } from "./SettingsDialog";
 import { RecalculationSettings } from "./RecalculationSettings";
+import { useSettingsRead } from "./keptSettings";
 import { SolverSettings } from "./SolverSettings";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
@@ -350,6 +351,8 @@ export default function App({ loginError }: { loginError?: string }) {
     if (ended) return setView(ended);
     setStatus({ text: failure.message, kind: "error" });
   }, []);
+  // The settings kept on the server, read once for every section of the window.
+  const settingsRead = useSettingsRead(settingsOpen, fail);
 
   const onTasksLoaded = useCallback((data: Listing) => {
     setTasksLoaded(true);
@@ -800,14 +803,20 @@ export default function App({ loginError }: { loginError?: string }) {
               id: "solver",
               title: "Solver",
               kept: "Kept with your schedule, for every page and the bot alike: the same as /schedule_channel settings in Discord.",
-              content: <SolverSettings open={settingsOpen} onChange={dataChanged} notify={notify} fail={fail} />,
+              content: <SolverSettings open={settingsOpen} read={settingsRead} onChange={dataChanged} notify={notify} fail={fail} />,
             },
             {
               id: "recalculation",
               title: "Recalculation",
               kept: "When the schedule is worked out again without Recalculate being pressed. Kept with your schedule, for every page and the bot alike: the same as /schedule_channel recalculation in Discord.",
               content: (
-                <RecalculationSettings open={settingsOpen} onChange={dataChanged} notify={notify} fail={fail} />
+                <RecalculationSettings
+                  open={settingsOpen}
+                  read={settingsRead}
+                  onChange={dataChanged}
+                  notify={notify}
+                  fail={fail}
+                />
               ),
             },
             {
