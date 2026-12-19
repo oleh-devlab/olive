@@ -283,3 +283,22 @@ export function buildAxis(
 
   return { pieces, height: y, y: yOf, hours, labels };
 }
+
+// How long after its own clock reads the bot's timer due the page reads the
+// schedule again: the two clocks need not agree to the second.
+export const READ_AFTER_MS = 5_000;
+// The least it waits, for a read that found the timer not yet come round --
+// the bot's clock behind, or the last solve failed -- so it never reads in a tight loop.
+export const LEAST_WAIT_MS = 60_000;
+
+// When to read the schedule again, in milliseconds from now: once the bot's
+// timer has worked it out anew, which nothing else would tell the page -- or
+// null with no timer, or no solve to count from.
+export function untilNextSolve(
+  schedule: Pick<SolvedSchedule, "computed_at" | "update_seconds">,
+  now: number,
+): number | null {
+  if (!schedule.update_seconds || !schedule.computed_at) return null;
+  const due = new Date(schedule.computed_at).getTime() + schedule.update_seconds * 1000;
+  return Math.max(due + READ_AFTER_MS - now, LEAST_WAIT_MS);
+}

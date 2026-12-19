@@ -42,8 +42,12 @@ class PersonalChannelLoopCog(commands.Cog):
 
         # `tasks.Loop` is a descriptor that clones itself on first attribute
         # access, so the interval stays bound to this instance only.
-        self.main_loop.change_interval(seconds=getattr(settings, self.interval_setting, self.default_interval))
+        self.main_loop.change_interval(seconds=self.interval())
         self.main_loop.start()
+
+    def interval(self) -> float:
+        """Seconds between ticks: the operator's `interval_setting`, unless a module works it out itself."""
+        return getattr(settings, self.interval_setting, self.default_interval)
 
     def cog_unload(self):
         self.main_loop.cancel()

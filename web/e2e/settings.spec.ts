@@ -3,9 +3,9 @@
 // Discord, kept on the server; its Page section is what the page's own
 // buttons do, kept where they keep it, so the two always say the same.
 
-import type { Page } from "@playwright/test";
+import type { Page, Response, Route } from "@playwright/test";
 
-import { addTask, expect, heading, newFolder, open, row, TASKS, test } from "./fixtures";
+import { addTask, edit, editing, expect, heading, newFolder, open, row, TASKS, test } from "./fixtures";
 
 const settings = (page: Page) => page.getByRole("dialog", { name: "Settings" });
 const section = (page: Page, name: string) =>
@@ -244,6 +244,22 @@ test("a switch is named by its label alone, its hint what describes it", async (
   await expect(settings(page).getByRole("switch", { name: "Timer panel", exact: true })).toHaveAccessibleDescription(/Beside the calendar/);
 });
 
+// The answer to the schedule's read that a task's write sets going, not to one from before it.
+function readAfterWrite(page: Page): Promise<{ outdated: boolean }> {
+  return new Promise((resolve) => {
+    let written = false;
+    const onResponse = (response: Response) => {
+      const method = response.request().method();
+      if (method === "POST" && response.url().includes("/api/tasks")) written = true;
+      else if (written && method === "GET" && response.url().endsWith("/api/schedule")) {
+        page.off("response", onResponse);
+        resolve(response.json());
+      }
+    };
+    page.on("response", onResponse);
+  });
+}
+
 test.describe("when the schedule is recalculated", () => {
   const stored = (page: Page) =>
     page.evaluate(() => fetch("/api/settings").then((answer) => answer.json())) as Promise<{
@@ -276,11 +292,11 @@ test.describe("when the schedule is recalculated", () => {
 
     await every.fill("900");
     await every.press("Enter");
-    await expect(settings(page).getByRole("status")).toContainText("The timer set to 900 s.");
+    await expect(settings(page).getByRole("status")).toContainText("The timer set to 15 min.");
     expect((await stored(page)).recalculation.recalculate_every_seconds).toBe(900);
 
     await settings(page).getByRole("status").getByRole("button", { name: "Undo" }).click();
-    await expect(settings(page).getByRole("status")).toContainText("The timer is back to 600 s.");
+    await expect(settings(page).getByRole("status")).toContainText("The timer is back to 10 min.");
     await expect(every).toHaveValue("600");
   });
 
@@ -305,11 +321,72 @@ test.describe("when the schedule is recalculated", () => {
     await expect(settings(page).getByRole("status")).toContainText("set to on");
     await page.keyboard.press("Escape");
 
-    const read = page.waitForResponse((answer) => answer.url().endsWith("/api/schedule") && answer.request().method() === "GET");
+    const read = readAfterWrite(page);
     await addTask(page, "Report", 30);
-    await read;
+    // The read the task's write sets going, not one from before it: off after
+    // changes, that one says it is out of date (the test above).
+    expect((await read).outdated).toBe(false);
     await expect(page.locator("header.bar")).not.toContainText("your data changed since");
     await expect(recalculate(page)).not.toHaveClass(/stale/);
+  });
+
+  test("a change put back as it was leaves the schedule current", async ({ page }) => {
+    await open(page);
+    await addTask(page, "Report", 30);
+    await recalculate(page).click();
+    await expect(recalculate(page)).not.toHaveClass(/stale/);
+
+    await edit(page, "Report");
+    await editing(page).locator(".in-name").fill("Draft");
+    await editing(page).locator(".in-name").press("Enter");
+    await expect(page.locator("header.bar")).toContainText("your data changed since");
+
+    await edit(page, "Draft");
+    await editing(page).locator(".in-name").fill("Report");
+    await editing(page).locator(".in-name").press("Enter");
+    await expect(row(page, "Report")).toBeVisible();
+    await expect(page.locator("header.bar")).not.toContainText("your data changed since");
+  });
+
+  test("a switch flipped twice shows the last flip while the first is answered", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    const afterChanges = settings(page).getByRole("switch", { name: "After changes" });
+    const held: Route[] = [];
+    await page.route("**/api/settings/recalculation", (route) => {
+      held.push(route);
+    });
+
+    await afterChanges.click();
+    await afterChanges.click();
+    await expect.poll(() => held.length).toBe(1);
+    await expect(afterChanges).not.toBeChecked();
+
+    // The first answered, the server holds "on" while "off" is still on its way.
+    await held[0].continue();
+    await expect.poll(() => held.length).toBe(2);
+    await expect(afterChanges).not.toBeChecked();
+
+    await held[1].continue();
+    await expect(settings(page).getByRole("status")).toContainText("set to off");
+    await expect(afterChanges).not.toBeChecked();
+    expect((await stored(page)).recalculation.recalculate_on_change).toBe(false);
+  });
+
+  test("a switch the server refuses goes back to what it was", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    const onTimer = settings(page).getByRole("switch", { name: "On a timer" });
+    await page.route("**/api/settings/recalculation", (route) =>
+      route.fulfill({ status: 400, contentType: "application/json", body: '{"error": "Not now."}' }),
+    );
+
+    await onTimer.click();
+
+    await expect(settings(page).getByRole("alert")).toContainText("Not now.");
+    await expect(onTimer).toBeChecked();
   });
 
   test("off on a timer, a schedule not calculated since the start says how to calculate it", async ({ page }) => {

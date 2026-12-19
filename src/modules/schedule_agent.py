@@ -379,6 +379,7 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
                 clean_context_from_partial_steps()
                 if tools_instance.schedule_modified:
                     provider.restore_backup(user_id, backup_data)
+                    redraw_schedule(bot, user_id)
                     logger.info(
                         "Schedule agent for user %s reached max iterations, backup automatically restored.", user_id
                     )

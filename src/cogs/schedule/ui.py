@@ -1,7 +1,6 @@
 import logging
 from collections.abc import Callable
 from datetime import date as date_type
-from datetime import datetime
 
 import disnake
 from disnake.ext import commands
@@ -9,7 +8,6 @@ from disnake.ext import commands
 from cogs.schedule.loop import update_interval
 from core import cache
 from core.paged_message import Page, PageSource, PaginationView, blank_buttons, ensure_controller
-from core.time_utils import tz
 from core.utils import get_phrases
 from modules.schedule_engine import get_solved_schedule
 from modules.schedule_models import NOT_CALCULATED, SolvedSchedule
@@ -41,7 +39,7 @@ DEFAULT_PAGE_FORMAT = (
     "`{formatted_time} UTC+2` | `Calculated in {perf_time:.4f}s`\n"
     "`Status: {status_text}`\n"
     "`The minimum planning horizon is {planning_days} days.`\n"
-    "*(Auto-updates every {update_mins} min)*\n\n"
+    "*({update_text})*\n\n"
     "**Schedule (Page {current_page}/{max_pages}):**\n```text\n{page_content}\n```"
 )
 NO_ITEMS_TEXT = (
@@ -52,6 +50,29 @@ NOT_CALCULATED_TEXT = (
     "Press Refresh below to calculate it."
 )
 OUTDATED_NOTE = "\n**Your data changed after this calculation.** Press Refresh below to recalculate."
+# An out-of-date schedule with nothing in it is not one of a user with nothing to plan:
+# what they just added is what it does not show.
+OUTDATED_EMPTY_TEXT = "Nothing was planned when your schedule was last calculated."
+# Stands for the time of a solve there has not been: the time of showing would
+# change the text, and so edit the message, at every redraw.
+NO_SOLVE_TIME = "--.--.---- --:--:--"
+
+
+def minutes(seconds: float) -> str:
+    """A timer in minutes as the header says it: whole when it is, else to a tenth -- 450 s is 7.5, not 8."""
+    value = seconds / 60
+    return str(round(value)) if value == round(value) else f"{value:.1f}"
+
+
+def update_text(update_seconds: float | None, after_changes: bool) -> str:
+    """When the schedule is recalculated on its own, as the user set it: on a timer, after changes, both or neither."""
+    if update_seconds and after_changes:
+        return f"Recalculated after each change and every {minutes(update_seconds)} min"
+    if update_seconds:
+        return f"Auto-updates every {minutes(update_seconds)} min"
+    if after_changes:
+        return "Recalculated after each change"
+    return "Recalculated when you press Refresh"
 
 
 class SchedulePageSource(PageSource):
@@ -84,7 +105,10 @@ class SchedulePageSource(PageSource):
         # What a page can hold is what Discord's limit leaves once the frame
         # around it is paid for — priced by rendering that frame empty.
         update_seconds = self.update_interval(user_id)
-        cost = frame_cost(self._render(phrases, "", 1, 1, schedule, update_seconds), self.header(guild_id))
+        after_changes = provider.recalculation_settings(user_id)["recalculate_on_change"]
+        cost = frame_cost(
+            self._render(phrases, "", 1, 1, schedule, update_seconds, after_changes), self.header(guild_id)
+        )
         notes = build_notes(schedule.skipped_task_ids, schedule.skipped_routines, cost)
 
         days = group_into_days(schedule.items)
@@ -93,7 +117,9 @@ class SchedulePageSource(PageSource):
                 content=(
                     phrases.get("not_calculated_text", NOT_CALCULATED_TEXT)
                     if schedule.status == NOT_CALCULATED
-                    else NO_ITEMS_TEXT
+                    else (
+                        phrases.get("outdated_empty_text", OUTDATED_EMPTY_TEXT) if schedule.outdated else NO_ITEMS_TEXT
+                    )
                 )
             )
         ]
@@ -106,7 +132,14 @@ class SchedulePageSource(PageSource):
         return [
             Page(
                 content=self._render(
-                    phrases, schedule_page.content, index + 1, len(schedule_pages), schedule, update_seconds, notes
+                    phrases,
+                    schedule_page.content,
+                    index + 1,
+                    len(schedule_pages),
+                    schedule,
+                    update_seconds,
+                    after_changes,
+                    notes,
                 ),
                 meta={
                     "routine_ids": schedule_page.routine_ids,
@@ -125,23 +158,26 @@ class SchedulePageSource(PageSource):
         max_pages: int,
         schedule: SolvedSchedule,
         update_seconds: float | None,
+        after_changes: bool,
         notes: str = "",
     ) -> str:
         """One page's message text. Called with an empty body to price the frame."""
 
         # The time the schedule was solved, not shown: a page built from the last
         # solve would otherwise claim to be newer than it is.
-        computed_at = schedule.computed_at or datetime.now(tz)
+        computed_at = schedule.computed_at
 
         content = phrases.get("schedule_page_format", DEFAULT_PAGE_FORMAT).format(
-            formatted_time=computed_at.strftime("%d.%m.%Y %H:%M:%S"),
+            formatted_time=computed_at.strftime("%d.%m.%Y %H:%M:%S") if computed_at else NO_SOLVE_TIME,
             current_page=current_page,
             max_pages=max_pages,
             page_content=body,
             planning_days=schedule.planning_days,
             perf_time=schedule.solve_time,
             status_text=schedule.status,
-            update_mins=str(round(update_seconds / 60)) if update_seconds else "N/A",
+            # `update_mins` is for a `schedule_page_format` written before `update_text`.
+            update_mins=minutes(update_seconds) if update_seconds else "N/A",
+            update_text=update_text(update_seconds, after_changes),
         )
 
         content += notes

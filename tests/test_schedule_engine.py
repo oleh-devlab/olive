@@ -207,7 +207,7 @@ def keep_choices_apart(test: unittest.TestCase, choices: dict[int, dict]):
 
 def forget_every_solve(test: unittest.TestCase):
     """Start the test with no solve kept, none running and no data written."""
-    for state in (engine._last_solves, engine._running, schedule_provider._revisions):
+    for state in (engine._last_solves, engine._failures, engine._running, schedule_provider._revisions):
         patcher = mock.patch.dict(state, clear=True)
         patcher.start()
         test.addCleanup(patcher.stop)
@@ -505,7 +505,7 @@ class TestTheLastSolve(SolveTestCase):
         # Only a scheduler that cannot be stopped gets this far: each solve
         # runs to its end over data that has already moved on.
         self.solver.stoppable = False
-        self.solver.on_call = lambda: schedule_provider._data_changed(USER)
+        self.solver.on_call = self.write
 
         schedule = await engine.get_solved_schedule(USER)
 
@@ -527,15 +527,50 @@ class TestTheLastSolve(SolveTestCase):
         self.assertEqual(self.solver.calls, 1)
         self.assertEqual(schedule.status, "solve 1")
 
-    async def test_a_failed_solve_is_not_kept(self):
+    async def test_a_failed_solve_is_answered_with_its_error_over_the_same_data(self):
+        # Not solved again by every reader, each holding the one lock for the whole timeout.
         self.solver.fail_next = TimeoutError("CP-SAT solver timed out")
         with self.assertRaises(TimeoutError):
             await engine.get_solved_schedule(USER)
 
+        with self.assertRaisesRegex(TimeoutError, "timed out"):
+            await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 1)
+
+    async def test_a_failed_solve_is_solved_again_once_the_data_changes(self):
+        self.solver.fail_next = TimeoutError("CP-SAT solver timed out")
+        with self.assertRaises(TimeoutError):
+            await engine.get_solved_schedule(USER)
+
+        self.write()
         schedule = await engine.get_solved_schedule(USER)
 
         self.assertEqual(self.solver.calls, 2)
         self.assertEqual(schedule.status, "solve 2")
+
+    async def test_a_failed_solve_is_solved_again_when_asked(self):
+        self.solver.fail_next = TimeoutError("CP-SAT solver timed out")
+        with self.assertRaises(TimeoutError):
+            await engine.get_solved_schedule(USER)
+
+        schedule = await engine.get_solved_schedule(USER, force=True)
+
+        self.assertEqual(schedule.status, "solve 2")
+        self.assertNotIn(USER, engine._failures)
+
+    async def test_data_put_back_as_it_was_is_the_data_solved(self):
+        await engine.get_solved_schedule(USER)
+        before = self.provider.list_tasks(USER)
+
+        self.write()
+        self.provider.remove_task(USER, self.provider.list_tasks(USER)[-1].id)
+        self.assertEqual(self.provider.list_tasks(USER), before)
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 1)
+        self.assertEqual(schedule.status, "solve 1")
+        self.assertFalse(schedule.outdated)
 
     async def test_every_caller_waiting_on_a_failed_solve_hears_of_it(self):
         self.solver.hold()
@@ -678,6 +713,43 @@ class TestTheTimer(SolveTestCase):
 
         self.kept(now - datetime.timedelta(seconds=600))
         self.assertTrue(engine.timer_due(USER, now))
+
+    def test_a_solve_that_failed_starts_the_timer_over_like_one_that_did_not(self):
+        # Else a solve out of time would be tried again at every tick, holding the one lock each time.
+        now = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=tz)
+        engine._failures[USER] = engine._Failure(now - datetime.timedelta(seconds=60), 0, None, TimeoutError())
+        self.assertFalse(engine.timer_due(USER, now))
+
+        self.kept(now - datetime.timedelta(seconds=3600))
+        self.assertFalse(engine.timer_due(USER, now))
+        self.assertTrue(engine.timer_due(USER, now + datetime.timedelta(seconds=540)))
+
+    def test_half_a_tick_early_comes_round_at_the_tick_nearest_to_it(self):
+        # A solve is stamped a moment after the tick that set it going: a timer of
+        # whole ticks would otherwise always wait one tick more than it was set to.
+        now = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=tz)
+        self.kept(now - datetime.timedelta(seconds=598))
+        self.assertTrue(engine.timer_due(USER, now, slack_seconds=150))
+
+        self.kept(now - datetime.timedelta(seconds=449))
+        self.assertFalse(engine.timer_due(USER, now, slack_seconds=150))
+
+    async def test_a_reader_after_the_timer_has_come_round_gets_a_new_solve(self):
+        # Whoever asks first, the loop or the page: the page reads again then rather than poll.
+        long_ago = datetime.datetime.now(tz) - datetime.timedelta(seconds=601)
+        self.kept(long_ago)
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(schedule.status, "solve 1")
+
+    async def test_a_reader_before_the_timer_has_come_round_gets_the_last_solve(self):
+        self.kept(datetime.datetime.now(tz) - datetime.timedelta(seconds=10))
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 0)
+        self.assertEqual(schedule, engine._last_solves[USER].schedule)
 
     def test_a_timer_kept_from_before_the_operator_moved_its_limits_is_read_within_them(self):
         now = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=tz)

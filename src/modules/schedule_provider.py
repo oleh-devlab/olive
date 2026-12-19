@@ -1098,9 +1098,15 @@ def _solver_setting(name: str, value: object) -> int | float:
     return value
 
 
+# The shortest an operator may make the shortest timer: it is also how often the
+# loop wakes to look for timers that came round, reading every user's settings
+# each time, and at 0 it would never sleep.
+MIN_RECALCULATE_FLOOR_SECONDS = 60
+
+
 def _min_recalculate_seconds() -> int:
     """The shortest timer a user may set: every solve waits on the one solver lock, everyone's alike."""
-    return int(getattr(settings, "schedule_min_recalculate_seconds", 300))
+    return max(int(getattr(settings, "schedule_min_recalculate_seconds", 300)), MIN_RECALCULATE_FLOOR_SECONDS)
 
 
 def _max_recalculate_seconds() -> int:
@@ -1118,6 +1124,27 @@ def _recalculation_defaults() -> dict:
         "recalculate_on_timer": bool(getattr(settings, "schedule_default_recalculate_on_timer", True)),
         "recalculate_every_seconds": int(getattr(settings, "schedule_loop_update_seconds", 600)),
     }
+
+
+def recalculation_setup_problems() -> list[str]:
+    """What in an operator's settings.py is not used as written, said for the log once as the bot starts."""
+    problems = []
+    configured_min = int(getattr(settings, "schedule_min_recalculate_seconds", 300))
+    if configured_min < MIN_RECALCULATE_FLOOR_SECONDS:
+        problems.append(
+            f"schedule_min_recalculate_seconds is {configured_min}, below {MIN_RECALCULATE_FLOOR_SECONDS}: "
+            f"{MIN_RECALCULATE_FLOOR_SECONDS} is used."
+        )
+    limit = recalculation_limits()["recalculate_every_seconds"]
+    default = _recalculation_defaults()["recalculate_every_seconds"]
+    if not limit["min"] <= default <= limit["max"]:
+        used = min(max(default, limit["min"]), limit["max"])
+        problems.append(
+            f"schedule_loop_update_seconds is {default}, outside {limit['min']}..{limit['max']} "
+            f"(schedule_min_recalculate_seconds..schedule_max_recalculate_seconds): users who have not set "
+            f"their own timer get {used}."
+        )
+    return problems
 
 
 def recalculation_limits() -> dict:
@@ -1230,6 +1257,14 @@ class ScheduleProvider:
     def get_settings(self, user_id: int) -> dict:
         """What is stored for the user beside their channel ids, the solver's settings among it."""
         return channels_registry.get(user_id) or {}
+
+    def solve_inputs(self, user_id: int) -> list:
+        """All a solve reads of the user's own: what it read is what it would read again while this is equal.
+
+        Their data, as `_solver_inputs` has it, and their solver settings. The
+        clock is the one thing it reads besides, which is the timer's to mind.
+        """
+        return [_solver_inputs(self._load_data(user_id)), self.solver_settings(user_id)]
 
     def solver_settings(self, user_id: int) -> dict:
         """Every one of the solver's settings, as the user set it or at its default."""

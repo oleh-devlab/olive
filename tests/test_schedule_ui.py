@@ -26,6 +26,7 @@ import cogs.schedule.loop as loop  # noqa: E402
 import cogs.schedule.ui as ui  # noqa: E402
 from core.paged_message import BLANK_LABEL, PaginationView  # noqa: E402
 from modules.schedule_models import NOT_CALCULATED, ScheduleItem, SolvedSchedule  # noqa: E402
+from modules import schedule_formatter  # noqa: E402
 from tests.test_schedule_engine import keep_choices_apart  # noqa: E402
 
 DAY = datetime.date(2026, 8, 26)
@@ -48,13 +49,20 @@ def item(kind: str, name: str, day_offset: int, hour: int, item_id: int) -> Sche
     )
 
 
-async def build(items: list[ScheduleItem], update_seconds: float | None = None, **solved_fields):
+async def build(
+    items: list[ScheduleItem], update_seconds: float | None = None, after_changes: bool = False, **solved_fields
+):
     """The pages the cog would publish for this solve."""
     source = ui.SchedulePageSource(update_interval=lambda user_id: update_seconds)
     source.phrases = lambda guild_id: {}
-    solved = SolvedSchedule(items=items, solve_time=0.1, planning_days=7, status="OPTIMAL", **solved_fields)
+    solved_fields = {"solve_time": 0.1, "planning_days": 7, "status": "OPTIMAL", **solved_fields}
+    solved = SolvedSchedule(items=items, **solved_fields)
+    chosen = {"recalculate_on_change": after_changes}
 
-    with mock.patch.object(ui, "get_solved_schedule", return_value=solved):
+    with (
+        mock.patch.object(ui, "get_solved_schedule", return_value=solved),
+        mock.patch.object(ui.provider, "recalculation_settings", return_value=chosen),
+    ):
         pages = await source.build_pages(1, None)
 
     return source, pages
@@ -150,9 +158,31 @@ class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
         _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=600.0)
         self.assertIn("Auto-updates every 10 min", pages[0].content)
 
-    async def test_without_the_loop_the_page_says_it_does_not_update_on_its_own(self):
+    async def test_without_the_timer_the_page_says_it_is_recalculated_when_asked(self):
         _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=None)
-        self.assertIn("Auto-updates every N/A min", pages[0].content)
+        self.assertIn("Recalculated when you press Refresh", pages[0].content)
+
+    async def test_recalculated_after_changes_the_page_says_so_beside_the_timer(self):
+        _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=600.0, after_changes=True)
+        self.assertIn("Recalculated after each change and every 10 min", pages[0].content)
+
+        _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=None, after_changes=True)
+        self.assertIn("(Recalculated after each change)", pages[0].content)
+
+    async def test_a_timer_of_no_whole_minutes_is_not_rounded_to_one(self):
+        _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=450.0)
+        self.assertIn("every 7.5 min", pages[0].content)
+
+    async def test_a_format_written_before_the_text_still_gets_its_minutes(self):
+        source = ui.SchedulePageSource(update_interval=lambda user_id: 600.0)
+        source.phrases = lambda guild_id: {"schedule_page_format": "every {update_mins} min\n{page_content}"}
+        solved = SolvedSchedule(items=[item("task", "Report", 0, 10, 1)])
+        with (
+            mock.patch.object(ui, "get_solved_schedule", return_value=solved),
+            mock.patch.object(ui.provider, "recalculation_settings", return_value={"recalculate_on_change": False}),
+        ):
+            pages = await source.build_pages(1, None)
+        self.assertTrue(pages[0].content.startswith("every 10 min"))
 
     def test_the_interval_is_the_user_s_own_timer(self):
         bot = mock.Mock()
@@ -185,9 +215,13 @@ class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
 
     def test_the_loop_ticks_for_a_user_only_when_their_timer_has_come_round(self):
         cog = loop.ScheduleMessageLoop.__new__(loop.ScheduleMessageLoop)
-        with mock.patch.object(loop, "timer_due", side_effect=lambda user_id: user_id == 1) as due:
+        with mock.patch.object(loop, "timer_due", side_effect=lambda user_id, **_: user_id == 1) as due:
             self.assertEqual((cog.due(1), cog.due(2)), (True, False))
-        self.assertEqual(due.call_args_list, [mock.call(1), mock.call(2)])
+        # Half a tick early still counts: the timer comes round at the tick nearest to it.
+        half_tick = cog.main_loop.seconds / 2
+        self.assertEqual(
+            due.call_args_list, [mock.call(1, slack_seconds=half_tick), mock.call(2, slack_seconds=half_tick)]
+        )
 
 
 class TestWhatIsNotCurrent(unittest.IsolatedAsyncioTestCase):
@@ -204,14 +238,50 @@ class TestWhatIsNotCurrent(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(ui.OUTDATED_NOTE, pages[0].content)
 
     async def test_none_calculated_says_how_to_calculate_it_not_that_there_is_nothing(self):
-        source = ui.SchedulePageSource()
-        source.phrases = lambda guild_id: {}
-        with mock.patch.object(ui, "get_solved_schedule", return_value=SolvedSchedule(status=NOT_CALCULATED)):
-            pages = await source.build_pages(1, None)
+        _, pages = await build([], status=NOT_CALCULATED, solve_time=0.0)
 
         self.assertEqual(len(pages), 1)
         self.assertIn(ui.NOT_CALCULATED_TEXT, pages[0].content)
         self.assertNotIn(ui.NO_ITEMS_TEXT, pages[0].content)
+
+    async def test_none_calculated_is_drawn_the_same_each_time(self):
+        # The time of showing in place of a solve's would edit the message at every redraw.
+        _, first = await build([], status=NOT_CALCULATED, solve_time=0.0)
+        _, second = await build([], status=NOT_CALCULATED, solve_time=0.0)
+
+        self.assertEqual(first[0].content, second[0].content)
+        self.assertIn(ui.NO_SOLVE_TIME, first[0].content)
+
+    async def test_an_empty_one_the_data_moved_on_from_does_not_say_there_are_no_tasks(self):
+        # A new user's first task, not recalculated after changes: it is just what is not shown.
+        _, pages = await build([], outdated=True)
+
+        self.assertIn(ui.OUTDATED_EMPTY_TEXT, pages[0].content)
+        self.assertNotIn(ui.NO_ITEMS_TEXT, pages[0].content)
+        self.assertTrue(pages[0].content.endswith(ui.OUTDATED_NOTE))
+
+
+class TestTheAgentsText(unittest.IsolatedAsyncioTestCase):
+    """The agent is told what the user is shown, and must not take an old schedule for what it just changed."""
+
+    async def text(self, schedule: SolvedSchedule) -> str:
+        with mock.patch.object(schedule_formatter, "get_solved_schedule", return_value=schedule):
+            return await schedule_formatter.get_schedule(1)
+
+    async def test_an_empty_one_the_data_moved_on_from_does_not_say_there_are_no_tasks(self):
+        text = await self.text(SolvedSchedule(outdated=True))
+
+        self.assertTrue(text.startswith(schedule_formatter.OUTDATED_NOTE))
+        self.assertNotIn(schedule_formatter.NO_ITEMS_TEXT, text)
+
+    async def test_an_empty_current_one_says_there_is_nothing_yet(self):
+        self.assertEqual(await self.text(SolvedSchedule()), schedule_formatter.NO_ITEMS_TEXT)
+
+    async def test_one_the_data_moved_on_from_says_so_above_it(self):
+        text = await self.text(SolvedSchedule(items=[item("task", "Report", 0, 10, 1)], outdated=True))
+
+        self.assertTrue(text.startswith(schedule_formatter.OUTDATED_NOTE))
+        self.assertIn("Report", text)
 
 
 if __name__ == "__main__":

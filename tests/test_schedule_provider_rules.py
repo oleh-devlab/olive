@@ -1025,3 +1025,68 @@ class TestSolverSettings(ProviderTestCase):
 
     def test_without_a_schedule_channel_there_is_nothing_to_keep_them_by(self):
         self.assertFalse(self.provider.update_schedule_settings(USER + 1, {"planning_days": 21}))
+
+
+class TestRecalculationSettings(ProviderTestCase):
+    """When a schedule is solved again on its own is the user's to set, within the operator's limits."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(schedule_provider.channels_registry, "path", Path(tmp.name) / "channels.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1}})
+
+    def operator(self, **values):
+        for name, value in values.items():
+            patcher = mock.patch.object(settings, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_whole_number_spelt_with_a_point_is_stored_as_that_number(self):
+        self.provider.update_recalculation_settings(USER, {"recalculate_every_seconds": 900.0})
+        self.assertIs(type(schedule_provider.channels_registry.get(USER)["recalculate_every_seconds"]), int)
+
+    def test_one_set_to_what_it_is_writes_nothing_and_moves_no_revision(self):
+        self.provider.update_recalculation_settings(USER, {"recalculate_on_change": True})
+        before = schedule_provider.data_revision(USER)
+        with mock.patch.object(self.provider, "save_channels") as save:
+            self.assertTrue(self.provider.update_recalculation_settings(USER, {"recalculate_on_change": True}))
+        save.assert_not_called()
+        self.provider.update_recalculation_settings(USER, {"recalculate_on_change": False})
+        self.assertEqual(schedule_provider.data_revision(USER), before)
+
+    def test_one_stored_in_another_type_reads_as_not_set(self):
+        self.operator(schedule_loop_update_seconds=600)
+        schedule_provider.channels_registry.save(
+            {str(USER): {"channel_id": 1, "recalculate_on_timer": 0, "recalculate_every_seconds": "900"}}
+        )
+        chosen = self.provider.recalculation_settings(USER)
+        self.assertIs(chosen["recalculate_on_timer"], True)
+        self.assertEqual(chosen["recalculate_every_seconds"], 600)
+
+    def test_a_timer_stored_before_the_operator_moved_the_limits_is_read_within_them(self):
+        self.provider.update_recalculation_settings(USER, {"recalculate_every_seconds": 400})
+        self.operator(schedule_min_recalculate_seconds=900)
+        self.assertEqual(self.provider.recalculation_settings(USER)["recalculate_every_seconds"], 900)
+
+    def test_the_shortest_timer_has_a_floor_the_operator_cannot_go_under(self):
+        # It is also how often the loop wakes: at 0 it would never sleep.
+        self.operator(schedule_min_recalculate_seconds=0)
+        limits = schedule_provider.recalculation_limits()["recalculate_every_seconds"]
+        self.assertEqual(limits["min"], schedule_provider.MIN_RECALCULATE_FLOOR_SECONDS)
+        self.assertTrue(
+            any("schedule_min_recalculate_seconds" in p for p in schedule_provider.recalculation_setup_problems())
+        )
+
+    def test_a_default_timer_outside_the_limits_is_said_for_the_log(self):
+        self.operator(schedule_loop_update_seconds=30, schedule_min_recalculate_seconds=300)
+        problems = schedule_provider.recalculation_setup_problems()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("get 300", problems[0])
+
+    def test_settings_used_as_written_say_nothing(self):
+        self.operator(schedule_loop_update_seconds=600, schedule_min_recalculate_seconds=300)
+        self.assertEqual(schedule_provider.recalculation_setup_problems(), [])

@@ -1389,6 +1389,14 @@ dialog .settings-notice p {
   box-shadow: 0 0 0 2px var(--warn);
 }
 
+/* Forced colours drop shadows: the ring is an outline there. */
+@media (forced-colors: active) {
+  .schedule-solve button.stale {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .calendar-notes .calendar-legend {
   flex-wrap: nowrap;
   margin-left: auto;

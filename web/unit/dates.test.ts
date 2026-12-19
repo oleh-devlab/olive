@@ -4,6 +4,7 @@ import {
   describeRepeat,
   displayDateTime,
   formatMinutes,
+  formatSeconds,
   isoDate,
   isPast,
   isSoon,
@@ -83,5 +84,15 @@ describe("a routine's skip", () => {
     expect(skipped("18.12.2026")).toBe("18.12.2026");
     expect(skipped("17.12.2026")).toBe("—");
     expect(skipped(null)).toBe("—");
+  });
+});
+
+describe("formatSeconds", () => {
+  test("says a timer the way the page says lengths, without rounding it", () => {
+    expect(formatSeconds(45)).toBe("45 s");
+    expect(formatSeconds(600)).toBe("10 min");
+    expect(formatSeconds(450)).toBe("7 min 30 s");
+    expect(formatSeconds(3600)).toBe("1 h");
+    expect(formatSeconds(5430)).toBe("1 h 30 min 30 s");
   });
 });

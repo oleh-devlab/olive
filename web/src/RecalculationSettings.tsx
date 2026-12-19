@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { formatSeconds } from "./dates";
 import { NumberSetting, Switch } from "./SettingsDialog";
 import { SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
 
@@ -19,8 +20,9 @@ interface Limits {
   recalculate_every_seconds: { min: number; max: number };
 }
 
+// As the page says them elsewhere: a switch on or off, a timer as the header says it.
 const onOff = (value: unknown): string =>
-  typeof value === "boolean" ? (value ? "on" : "off") : `${String(value)} s`;
+  typeof value === "boolean" ? (value ? "on" : "off") : formatSeconds(Number(value));
 
 export function RecalculationSettings({
   open,
@@ -50,15 +52,22 @@ export function RecalculationSettings({
   // A switch shows what it was switched to while that is sent, rather than
   // stay as it was until the server answers; refused, it goes back.
   const [switching, setSwitching] = useState<Partial<Recalculation>>({});
+  // Which flip of each switch is the latest: an earlier one answered lets go
+  // of nothing a later one still shows, or a switch flipped twice in a row
+  // would show the first answer before the second.
+  const flips = useRef<Record<string, number>>({});
   function flip(name: "recalculate_on_change" | "recalculate_on_timer", on: boolean, what: string) {
+    const mine = (flips.current[name] ?? 0) + 1;
+    flips.current[name] = mine;
     setSwitching((now) => ({ ...now, [name]: on }));
-    void choose(name, on, what).finally(() =>
+    void choose(name, on, what).finally(() => {
+      if (flips.current[name] !== mine) return;
       setSwitching((now) => {
         const rest = { ...now };
         delete rest[name];
         return rest;
-      }),
-    );
+      });
+    });
   }
 
   if (!settings || !limits) return <SettingsLoading problem={kept.problem} retry={kept.retry} />;
@@ -73,13 +82,17 @@ export function RecalculationSettings({
       />
       <Switch
         label="On a timer"
-        hint="When the bot starts, and then every so often, so the schedule keeps starting from now. Off, it is not worked out after the bot restarts until it is asked for."
+        hint="When the bot starts, and then every so often, so the schedule keeps starting from now. Off, it is not worked out after the bot restarts until it is asked for — or, with After changes on, until something changes."
         checked={switching.recalculate_on_timer ?? settings.recalculate_on_timer}
         onChange={(on) => flip("recalculate_on_timer", on, "Recalculating on a timer")}
       />
       <NumberSetting
         label="Every"
-        hint="How long after the last calculation the timer works it out again, however that one came about."
+        hint={
+          settings.recalculate_on_timer
+            ? "How long after the last calculation the timer works it out again, however that one came about."
+            : "How long after the last calculation the timer works it out again, once it is on."
+        }
         value={settings.recalculate_every_seconds}
         min={limits.recalculate_every_seconds.min}
         max={limits.recalculate_every_seconds.max}

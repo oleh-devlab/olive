@@ -19,6 +19,7 @@ NOT_CALCULATED_TEXT = (
     "The schedule has not been calculated since the bot started: the user has it recalculated neither on a timer "
     "nor after changes. They can calculate it with the Refresh button under their schedule message.\n"
 )
+OUTDATED_EMPTY_TEXT = "Nothing was planned when the schedule was last calculated.\n"
 OUTDATED_NOTE = (
     "NOTE: the user's tasks, routines, time blocks or solver settings changed after this schedule was calculated, "
     "and it is not recalculated after changes: what is below does not show them. The user can recalculate it "
@@ -35,7 +36,8 @@ async def get_schedule(client_ID: int) -> str:
     days = group_into_days(schedule.items)
 
     if not days:
-        return NO_ITEMS_TEXT
+        # Not "no tasks": what was added since is just what it does not show.
+        return f"{OUTDATED_NOTE}\n\n{OUTDATED_EMPTY_TEXT}" if schedule.outdated else NO_ITEMS_TEXT
 
     flat_lines = [OUTDATED_NOTE, ""] if schedule.outdated else []
     for day in days:

@@ -291,18 +291,22 @@ export default function App({ loginError }: { loginError?: string }) {
   const [scheduleVersion, setScheduleVersion] = useState(0);
   const [solved, setSolved] = useState<SolvedSchedule | null>(null);
   const solvedFacts = solved ? solveFacts(solved) : "";
+  // The header is laid out for the longer of what it may say of this solve,
+  // marked out of date or not, so that a change -- or recalculating it -- does
+  // not move the header from one layout to another.
+  const widestFacts = solved ? solveFacts({ ...solved, outdated: true }) : "";
   const plan = solved ? planFacts(solved) : "";
   const header = useRef<HTMLElement>(null);
   const [headerLayout, setHeaderLayout] = useState<HeaderLayout>("line");
   useLayoutEffect(() => {
     const box = header.current;
     if (!box) return;
-    const decide = () => setHeaderLayout(layOutHeader(box, solvedFacts, plan));
+    const decide = () => setHeaderLayout(layOutHeader(box, widestFacts, plan));
     decide();
     const observer = new ResizeObserver(decide);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [solvedFacts, plan, view.kind]);
+  }, [widestFacts, plan, view.kind]);
   const [tasks, setTasks] = useState<Task[]>([]);
   // How many of each the tables last read, for their tabs.
   const [routineCount, setRoutineCount] = useState<number | null>(null);

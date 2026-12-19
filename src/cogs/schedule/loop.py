@@ -1,9 +1,18 @@
+import logging
+
 from disnake.ext import commands
 
 from core import cache
 from core.channel_loop import PersonalChannelLoopCog
 from modules.schedule_engine import timer_due
-from modules.schedule_provider import ScheduleProvider, channels_registry
+from modules.schedule_provider import (
+    ScheduleProvider,
+    channels_registry,
+    recalculation_limits,
+    recalculation_setup_problems,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class ScheduleMessageLoop(PersonalChannelLoopCog):
@@ -24,16 +33,23 @@ class ScheduleMessageLoop(PersonalChannelLoopCog):
     # only that time has passed, and so has to force a new solve where a data
     # change can be answered from the last one when nothing actually changed.
     update_event = "schedule_tick"
-    interval_setting = "schedule_min_recalculate_seconds"
-    default_interval = 300
+
+    def interval(self) -> float:
+        """Every shortest timer a user may set, as the provider keeps it: `schedule_min_recalculate_seconds`."""
+        return recalculation_limits()["recalculate_every_seconds"]["min"]
 
     async def prepare(self):
         """Map the tasks channels to their owners, for the cogs listening there."""
+        for problem in recalculation_setup_problems():
+            logger.warning(problem)
         for user_id, tasks_channel_id in self.registry.iter_management_channels():
             cache.tasks_channels[tasks_channel_id] = user_id
 
     def due(self, owner_id: int) -> bool:
-        return timer_due(owner_id)
+        # A timer comes round at the tick nearest to it, not the first one after:
+        # a solve is stamped a moment after the tick that set it going, so a timer
+        # of whole ticks would otherwise always wait one more.
+        return timer_due(owner_id, slack_seconds=self.main_loop.seconds / 2)
 
 
 def update_interval(bot: commands.Bot, user_id: int) -> float | None:

@@ -94,7 +94,8 @@ schedule_default_recalculate_on_change = False  # as soon as their data or solve
 schedule_default_recalculate_on_timer = True    # when the bot starts, and every so many seconds after
 schedule_loop_update_seconds = 600              # how many: the timer of a user who has not set one
 # The shortest and longest timer a user may set. The loop looks this often for timers
-# that came round, so a timer may run up to this much late.
+# that came round, so a timer comes round at the look nearest to it, up to half this
+# early or late. Never below 60; a value the bot does not use as written is logged at start.
 schedule_min_recalculate_seconds = 300
 schedule_max_recalculate_seconds = 86400
 schedule_max_planning_days = 60

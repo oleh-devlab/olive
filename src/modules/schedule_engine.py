@@ -24,12 +24,27 @@ class _Solve:
     schedule: SolvedSchedule
     # The user's data revision when the solve read their data.
     revision: int
+    # What it read (`ScheduleProvider.solve_inputs`): data put back as it was --
+    # an undo, an edit and its reverse -- moves the revision, and is still the
+    # data this solved.
+    inputs: object = None
 
 
-# The last solve of each user, and the one running for them now. In memory only,
-# like the revisions they are checked against: after a restart the first caller
-# solves afresh.
+@dataclass(frozen=True, slots=True)
+class _Failure:
+    """A solve that raised -- most often out of time -- kept like a solve: its error is the answer over the same data."""
+
+    at: datetime.datetime
+    revision: int
+    inputs: object
+    error: Exception
+
+
+# The last solve of each user, the last that failed when it is newer, and the
+# one running for them now. In memory only, like the revisions they are checked
+# against: after a restart the first caller solves afresh.
 _last_solves: dict[int, _Solve] = {}
+_failures: dict[int, _Failure] = {}
 _running: dict[int, asyncio.Task] = {}
 
 # What ends the solver early for the user it is running for: set by a write to
@@ -236,22 +251,31 @@ async def _solve(client_ID: int) -> _Solve | None:
         # this is one the solve may have missed, and shows as a newer revision
         # — and, from here until the solver returns, stops it.
         revision = data_revision(client_ID)
+        inputs = ScheduleProvider().solve_inputs(client_ID)
+        started = datetime.datetime.now(tz)
         stop = threading.Event()
         _stops[client_ID] = stop
         try:
             schedule = await asyncio.to_thread(_solve_sync, client_ID, stop)
+        except Exception as error:
+            # Kept, so that the same data is not solved again by every reader
+            # and every tick, each holding the one lock for the whole timeout.
+            _failures[client_ID] = _Failure(started, revision, inputs, error)
+            raise
         finally:
             del _stops[client_ID]
 
     if schedule is None:
         return None
 
+    _failures.pop(client_ID, None)
+
     # Every solve passes through here — the loop's, the reader's and the
     # agent's alike — so this is the one place that has to count them. A
     # schedule answered from the last solve is not a solve.
     schedule_stats.record(client_ID, schedule.solve_time)
 
-    solve = _Solve(schedule, revision)
+    solve = _Solve(schedule, revision, inputs)
     _last_solves[client_ID] = solve
     return solve
 
@@ -272,19 +296,85 @@ def _not_calculated(client_ID: int) -> SolvedSchedule:
     return SolvedSchedule(planning_days=ScheduleProvider().get_planning_days(client_ID), status=NOT_CALCULATED)
 
 
-def _solves_unasked(client_ID: int, last: _Solve | None) -> bool:
-    """Whether a caller that did not ask for a new solve gets one: what the user chose decides.
+def _unchanged_since(client_ID: int, attempt: _Solve | _Failure) -> bool:
+    """Whether the user's data is what the attempt read: the revision where it was, or put back as it was."""
+    revision = data_revision(client_ID)
+    if attempt.revision == revision:
+        return True
+    if attempt.inputs is None or attempt.inputs != ScheduleProvider().solve_inputs(client_ID):
+        return False
+    # Read again and equal, with no await between: stamped with the revision now,
+    # so the file is not read for it again until the next write.
+    restamped = dataclasses.replace(attempt, revision=revision)
+    if isinstance(attempt, _Solve):
+        _last_solves[client_ID] = restamped
+    else:
+        _failures[client_ID] = restamped
+    return True
 
-    With none kept -- the bot has just started -- the timer is what solves, as
-    its first round; and so does a change since, for a user whose schedule is
-    recalculated after changes. With one kept over data that has changed
-    since, only a user whose schedule is recalculated after changes gets a
-    new one; anyone else is shown the last, marked as out of date.
+
+def _last_attempt_at(client_ID: int) -> datetime.datetime | None:
+    """When the user's schedule was last solved, or last failed to be: where their timer counts from."""
+    last = _last_solves.get(client_ID)
+    failure = _failures.get(client_ID)
+    times = [at for at in (last.schedule.computed_at if last else None, failure.at if failure else None) if at]
+    return max(times, default=None)
+
+
+def _tried_since_start(client_ID: int) -> bool:
+    return client_ID in _last_solves or client_ID in _failures
+
+
+def _timer_came_round(
+    client_ID: int, chosen: dict, now: datetime.datetime | None = None, slack_seconds: float = 0.0
+) -> bool:
+    """Whether the time the user set has passed since their last attempt -- at once with none since the start."""
+    if not chosen["recalculate_on_timer"]:
+        return False
+    if not _tried_since_start(client_ID):
+        return True
+    last_at = _last_attempt_at(client_ID)
+    if last_at is None:
+        return False
+    now = now or datetime.datetime.now(tz)
+    elapsed = (now - last_at).total_seconds()
+    return elapsed + slack_seconds >= chosen["recalculate_every_seconds"]
+
+
+def _answer_unasked(client_ID: int) -> SolvedSchedule | None:
+    """What a caller that did not ask for a new solve is answered, or None when it gets one: the user's choice decides.
+
+    Their timer having come round solves -- with nothing tried since the
+    start, that is its first round. Else the last attempt over data that has
+    not changed since is the answer: its schedule, or the error it failed
+    with. Over data changed since, a user whose schedule is recalculated after
+    changes gets a new solve; anyone else, the last schedule marked as out of
+    date -- or, with none, `NOT_CALCULATED`, unless the last attempt failed,
+    whose error is then still the latest word.
     """
     chosen = ScheduleProvider().recalculation_settings(client_ID)
-    if last is None:
-        return chosen["recalculate_on_timer"] or (chosen["recalculate_on_change"] and data_revision(client_ID) > 0)
-    return chosen["recalculate_on_change"]
+    if _timer_came_round(client_ID, chosen):
+        return None
+
+    last = _last_solves.get(client_ID)
+    # A failure is kept only until a solve succeeds: one there is the latest attempt.
+    latest = _failures.get(client_ID) or last
+
+    if latest is None:
+        if chosen["recalculate_on_change"] and data_revision(client_ID) > 0:
+            return None
+        return _not_calculated(client_ID)
+
+    if _unchanged_since(client_ID, latest):
+        if isinstance(latest, _Failure):
+            raise latest.error.with_traceback(None)
+        return latest.schedule
+
+    if chosen["recalculate_on_change"]:
+        return None
+    if last is not None:
+        return dataclasses.replace(last.schedule, outdated=True)
+    raise latest.error.with_traceback(None)
 
 
 async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedSchedule:
@@ -293,7 +383,9 @@ async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedS
     since, and, once it has, a new solve -- if their schedule is recalculated
     after changes; else the last one, marked `outdated`. With no solve kept
     since the bot started, a new one if their schedule is recalculated on a
-    timer, else a schedule `NOT_CALCULATED`.
+    timer, else a schedule `NOT_CALCULATED`. Their timer having come round
+    solves too, whoever asks first, the loop or a reader. A solve that failed
+    is answered with its error, the same way, until something solves again.
 
     `force` asks for a new solve whatever the user chose: the reader asking
     for one (the refresh button, Recalculate on the page), or the loop when
@@ -308,14 +400,10 @@ async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedS
     """
     rounds = 0
     while True:
-        last = _last_solves.get(client_ID)
         if not force:
-            if last is not None and last.revision == data_revision(client_ID):
-                return last.schedule
-            if not _solves_unasked(client_ID, last):
-                if last is None:
-                    return _not_calculated(client_ID)
-                return dataclasses.replace(last.schedule, outdated=True)
+            answer = _answer_unasked(client_ID)
+            if answer is not None:
+                return answer
 
         solve = await _join_or_start(client_ID)
 
@@ -328,7 +416,7 @@ async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedS
         # over the data it may have missed.
         force = False
 
-        if solve.revision == data_revision(client_ID):
+        if _unchanged_since(client_ID, solve):
             return solve.schedule
 
         rounds += 1
@@ -336,21 +424,21 @@ async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedS
             return solve.schedule
 
 
-def timer_due(client_ID: int, now: datetime.datetime | None = None) -> bool:
+def timer_due(client_ID: int, now: datetime.datetime | None = None, slack_seconds: float = 0.0) -> bool:
     """Whether the user's timer has come round: the loop then solves their schedule anew.
 
-    Never for a user whose schedule is not recalculated on a timer. Due at
-    once with no solve kept -- the bot has just started, and this is the
-    timer's first round -- unless one is running, which the start of the
-    bot set going: that is the first round already. Else once the time they
-    set has passed since their last solve, however it came about: a
-    schedule solved when they asked starts the timer over.
+    Never for a user whose schedule is not recalculated on a timer, nor while
+    a solve is running for them -- the start of the bot sets one going for
+    every timer, and that is its first round. Else at once with nothing tried
+    since the start, and once the time they set has passed since their last
+    solve, however it came about, or since their last solve that failed: a
+    failing one is not tried again at every tick, each holding the one solver
+    lock for its whole timeout.
+
+    `slack_seconds` is how much early still counts: the loop's half a tick,
+    so that a timer comes round at the tick nearest to it.
     """
-    chosen = ScheduleProvider().recalculation_settings(client_ID)
-    if not chosen["recalculate_on_timer"]:
+    if client_ID in _running:
         return False
-    last = _last_solves.get(client_ID)
-    if last is None or last.schedule.computed_at is None:
-        return client_ID not in _running
-    now = now or datetime.datetime.now(tz)
-    return now - last.schedule.computed_at >= datetime.timedelta(seconds=chosen["recalculate_every_seconds"])
+    chosen = ScheduleProvider().recalculation_settings(client_ID)
+    return _timer_came_round(client_ID, chosen, now, slack_seconds)

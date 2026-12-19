@@ -58,22 +58,24 @@ def serve(static_dir: Path, port: int, data_dir: Path):
     ids = itertools.count(1)
 
     provider = schedule_provider.ScheduleProvider()
-    # Each user's data revision as of their last "solve", as the engine keeps it.
-    solved: dict[int, int] = {}
+    # Each user's data revision and what it read, as of their last "solve", as the engine keeps them.
+    solved: dict[int, tuple[int, list]] = {}
 
     async def unsolved(user_id: int, force: bool = False) -> SolvedSchedule:
-        """An empty solve, decided on as the engine decides (`get_solved_schedule`)."""
+        """An empty solve, decided on as the engine decides (`get_solved_schedule`) -- all but the clock:
+        a "solve" has no time, so the timer never comes round but as the bot starts."""
         chosen = provider.recalculation_settings(user_id)
         revision = schedule_provider.data_revision(user_id)
         last = solved.get(user_id)
-        if not force and last != revision:
+        current = last is not None and (last[0] == revision or last[1] == provider.solve_inputs(user_id))
+        if not force and not current:
             if last is None and not (
                 chosen["recalculate_on_timer"] or (chosen["recalculate_on_change"] and revision > 0)
             ):
                 return SolvedSchedule(status=NOT_CALCULATED)
             if last is not None and not chosen["recalculate_on_change"]:
                 return SolvedSchedule(outdated=True)
-        solved[user_id] = revision
+        solved[user_id] = (revision, provider.solve_inputs(user_id))
         return SolvedSchedule()
 
     async def new_user(request: web.Request) -> web.Response:
@@ -91,9 +93,11 @@ def serve(static_dir: Path, port: int, data_dir: Path):
         )
 
     async def restart(request: web.Request) -> web.Response:
-        """Forgets the signed-in user's last solve, as a restart of the bot does."""
+        """Forgets the signed-in user's last solve and their data revision, as a restart of the bot does."""
         session = signer.loads(request.cookies.get(SESSION_COOKIE)) or {}
-        solved.pop(int(session.get("uid", 0)), None)
+        user_id = int(session.get("uid", 0))
+        solved.pop(user_id, None)
+        schedule_provider._revisions.pop(user_id, None)
         return web.Response(status=204)
 
     async def ready(request: web.Request) -> web.Response:

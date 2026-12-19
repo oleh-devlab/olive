@@ -27,8 +27,9 @@ import {
   weekdayOf,
   type Segment,
   type Spacing,
+  untilNextSolve,
 } from "./calendar";
-import { formatMinutes } from "./dates";
+import { formatSeconds } from "./dates";
 import { Alert, ChevronLeft, ChevronRight, Refresh } from "./icons";
 import type { Pointed, Pointer } from "./pointing";
 import { NOT_CALCULATED, type EntryType, type ScheduleEntry, type SolvedSchedule, type Task } from "./types";
@@ -98,7 +99,8 @@ export function Schedule({
   const [recalculating, setRecalculating] = useState(false);
   const [first, setFirst] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  // Counts the reader's returns to this tab, each of which reads the schedule again.
+  // Counts what reads the schedule again: the reader's returns to this tab,
+  // and the bot's timer having worked it out anew.
   const [returns, setReturns] = useState(0);
   const pointed = useSyncExternalStore(pointer?.subscribe ?? noSubscription, pointer?.get ?? pointsAtNothing);
 
@@ -122,6 +124,17 @@ export function Schedule({
       cancelled = true;
     };
   }, [version, returns, fail, onSolved]);
+
+  // Once the bot's timer has worked the schedule out anew, read it again:
+  // nothing else would tell the page, which would go on showing the last one --
+  // marked out of date, if the data changed since. One read when it is due, not a poll.
+  useEffect(() => {
+    if (!schedule) return;
+    const wait = untilNextSolve(schedule, Date.now());
+    if (wait === null) return;
+    const timer = window.setTimeout(() => setReturns((count) => count + 1), wait);
+    return () => window.clearTimeout(timer);
+  }, [schedule]);
 
   // Moves the line that marks the present moment; nothing is fetched.
   useEffect(() => {
@@ -243,12 +256,15 @@ export function Schedule({
           <button
             type="button"
             className={stale ? "primary stale" : "primary"}
+            // Its name says it is calculating meanwhile, which "recalculate" would contradict.
             title={
-              schedule.outdated
-                ? "Your data changed after this calculation: recalculate"
-                : notCalculated
-                  ? "Not calculated since the bot started: calculate"
-                  : "Recalculate"
+              recalculating
+                ? undefined
+                : schedule.outdated
+                  ? "Your data changed after this calculation: recalculate"
+                  : notCalculated
+                    ? "Not calculated since the bot started: calculate"
+                    : "Recalculate"
             }
             aria-label={recalculating ? "Calculating…" : "Recalculate"}
             disabled={recalculating}
@@ -732,14 +748,10 @@ export function solveFacts(schedule: SolvedSchedule): string {
 export function planFacts(schedule: SolvedSchedule): string {
   const facts: string[] = [];
   if (schedule.planning_days > 0) facts.push(`horizon ${schedule.planning_days} ${schedule.planning_days === 1 ? "day" : "days"}`);
-  if (schedule.update_seconds) facts.push(`updates every ${every(schedule.update_seconds)}`);
+  if (schedule.update_seconds) facts.push(`updates every ${formatSeconds(schedule.update_seconds)}`);
   return facts.join(" · ");
 }
 
-function every(seconds: number): string {
-  const minutes = Math.round(seconds / 60);
-  return minutes < 1 ? `${Math.round(seconds)} s` : formatMinutes(minutes);
-}
 
 function Legend() {
   return (

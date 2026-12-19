@@ -9,7 +9,7 @@ from core.personal_channels import ChannelSetupError, create_channel_pair
 from modules import schd_item_formatters
 from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleValidationError
 from modules.schedule_models import REPEAT_ONCE, REPEAT_WEEKLY, TIMEBLOCK_REPEATS
-from modules.schedule_provider import ScheduleProvider
+from modules.schedule_provider import ScheduleProvider, recalculation_limits
 from modules.schedule_validators import (
     validate_routine_creation_data,
     validate_routine_update_data,
@@ -771,6 +771,10 @@ class AutoSchedule(commands.Cog):
         every_seconds: int = commands.Param(
             default=None,
             description=phrases_cmd.get("param_recalculate_every_seconds", "How often the timer recalculates (s)"),
+            # Offered within the operator's limits, as Discord registers it at the
+            # start; the provider still judges, should they move since.
+            min_value=recalculation_limits()["recalculate_every_seconds"]["min"],
+            max_value=recalculation_limits()["recalculate_every_seconds"]["max"],
         ),
     ):
         await inter.response.defer(ephemeral=True)
@@ -801,7 +805,9 @@ class AutoSchedule(commands.Cog):
 
         # Asked with nothing to set, it says what is set.
         chosen = provider.recalculation_settings(inter.author.id)
-        timer = f"every {chosen['recalculate_every_seconds']} s" if chosen["recalculate_on_timer"] else "off"
+        # The length is said with the timer off too: it may just have been set.
+        every = chosen["recalculate_every_seconds"]
+        timer = f"every {every} s" if chosen["recalculate_on_timer"] else f"off (every {every} s when on)"
         await inter.edit_original_response(
             ("Recalculation settings updated:\n" if changes else "Recalculation settings:\n")
             + f"- After changes: {'on' if chosen['recalculate_on_change'] else 'off'}\n"

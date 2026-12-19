@@ -9,12 +9,15 @@ import {
   ENTRY_PX,
   hourRange,
   isPointed,
+  LEAST_WAIT_MS,
   LINE_PX,
   plannedDays,
+  READ_AFTER_MS,
   type Segment,
   segmentsByDay,
   shortDate,
   SPACING,
+  untilNextSolve,
   weekdayOf,
 } from "../src/calendar";
 import type { EntryType, ScheduleEntry, SolvedSchedule } from "../src/types";
@@ -336,5 +339,24 @@ describe("what is pointed at in a table", () => {
   test("an entry without a number of its own is never picked out", () => {
     expect(isPointed(of("time_block", null), { from: "table", kind: "time_block", ids: new Set([0]) })).toBe(false);
     expect(isPointed(of("task", "1"), tasks)).toBe(false);
+  });
+});
+
+describe("untilNextSolve", () => {
+  const at = Date.parse("2026-12-19T12:00:00+02:00");
+
+  test("reads again a moment after the bot's timer is due", () => {
+    expect(untilNextSolve({ computed_at: "2026-12-19T12:00:00+02:00", update_seconds: 600 }, at)).toBe(
+      600_000 + READ_AFTER_MS,
+    );
+  });
+
+  test("waits at least a while, so a read that found it not yet due is no tight loop", () => {
+    expect(untilNextSolve({ computed_at: "2026-12-19T11:00:00+02:00", update_seconds: 600 }, at)).toBe(LEAST_WAIT_MS);
+  });
+
+  test("with no timer, or no solve to count from, there is nothing to wait for", () => {
+    expect(untilNextSolve({ computed_at: "2026-12-19T12:00:00+02:00", update_seconds: null }, at)).toBeNull();
+    expect(untilNextSolve({ computed_at: null, update_seconds: 600 }, at)).toBeNull();
   });
 });

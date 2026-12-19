@@ -24,6 +24,15 @@ export function formatMinutes(minutes: number): string {
   return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
 }
 
+// A length the bot keeps in seconds, the way the page says one in minutes:
+// "10 min", "1 h", and "7 min 30 s" rather than rounded to "8 min".
+export function formatSeconds(seconds: number): string {
+  const whole = Math.round(seconds);
+  if (whole < 60) return `${whole} s`;
+  const rest = whole % 60;
+  return `${formatMinutes(Math.floor(whole / 60))}${rest ? ` ${rest} s` : ""}`;
+}
+
 export function isPast(iso: string | null | undefined): boolean {
   return Boolean(iso) && new Date(iso as string) < new Date();
 }
