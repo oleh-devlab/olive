@@ -47,6 +47,8 @@ Beside the calendar is a timer for the task being worked on: the session going o
 
 Below the calendar and the timer, across the whole width, is a card of three tabs — Tasks, Routines, Time blocks, each with how many items it holds — with the same kind of table:
 
+Pointing at a row of a table with the mouse, or moving the focus into it, picks its entries out in the calendar and dims the rest: every session of a task, every day of a routine or a time block. Pointing at a folder's heading picks out everything in it. Nothing is dimmed when none of it is in the days shown -- a task that did not fit, or one planned later.
+
 - Double-click a row or press ✎ to turn it into inputs. Enter saves, Esc cancels. Saving sends only what you changed, so whatever was changed meanwhile from Discord, by the agent or in another tab is kept, and a row being edited shows it as soon as the page reads the list again. If a field you changed was changed meanwhile as well, nothing is saved: the row now holds the item as it is, with your edits over it, and each such cell is marked, with "Changed elsewhere:" and the value saved now under your edit; pointing at it explains the conflict. Save again to keep yours; cancelling drops all your edits in the row.
 - The "+" row at the bottom adds a new item, prefilled with the same defaults as the matching command.
 - The name takes whatever width the other columns leave. The priority column is headed "P.", as the note under the table says, and a task's Description narrows to "Desc." while no task has one.

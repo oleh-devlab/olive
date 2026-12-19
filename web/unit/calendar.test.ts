@@ -8,6 +8,7 @@ import {
   clock,
   ENTRY_PX,
   hourRange,
+  isPointed,
   LINE_PX,
   plannedDays,
   type Segment,
@@ -310,5 +311,30 @@ describe("buildAxis", () => {
     const axis = buildAxis([], range("09:00", "17:00"));
     expect(axis.height).toBe(SPACING.gapPx);
     expect(axis.hours).toEqual([9, 17]);
+  });
+});
+
+describe("what is pointed at in a table", () => {
+  const of = (type: EntryType, id: number | string | null): ScheduleEntry => ({ ...entry("09:00", "10:00", type), id });
+  const tasks = { kind: "task" as const, ids: new Set([1, 2]) };
+
+  test("an entry is picked out by its table and its number", () => {
+    expect(isPointed(of("task", 1), tasks)).toBe(true);
+    expect(isPointed(of("task", 3), tasks)).toBe(false);
+    expect(isPointed(of("task", 1), null)).toBe(false);
+  });
+
+  test("a routine's row picks out its fixed and its flexible entries, and no task of the same number", () => {
+    const routine = { kind: "routine" as const, ids: new Set([1]) };
+    expect(isPointed(of("fixed_routine", 1), routine)).toBe(true);
+    expect(isPointed(of("flexible_routine", 1), routine)).toBe(true);
+    expect(isPointed(of("task", 1), routine)).toBe(false);
+    expect(isPointed(of("fixed_routine", 1), tasks)).toBe(false);
+    expect(isPointed(of("time_block", 1), { kind: "time_block", ids: new Set([1]) })).toBe(true);
+  });
+
+  test("an entry without a number of its own is never picked out", () => {
+    expect(isPointed(of("time_block", null), { kind: "time_block", ids: new Set([0]) })).toBe(false);
+    expect(isPointed(of("task", "1"), tasks)).toBe(false);
   });
 });

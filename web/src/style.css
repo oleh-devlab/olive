@@ -1330,6 +1330,23 @@ dialog input {
   container-type: size;
 }
 
+/* What the reader points at in a table -- a row, or a folder's heading --
+   picked out, and the rest dimmed while any of it is in the days shown.
+   Drawn as a shadow over the border rather than a border of its own, so
+   nothing the calendar measures an entry by moves. */
+.entry {
+  transition: opacity 0.12s;
+}
+
+.calendar.pointing .entry:not(.pointed) {
+  opacity: 0.35;
+}
+
+.entry.pointed {
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--kind);
+}
+
 /* The legend's sample of each kind; the kinds below colour it like an entry. */
 .swatch {
   width: 14px;

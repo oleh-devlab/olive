@@ -107,6 +107,10 @@ interface Props<T extends Item> {
   reload?: Reload;
   // What is being searched for: only the items found are listed (see search.ts).
   query?: string;
+  // Told of the items the reader points at -- a row, or a group's heading and
+  // so what is listed in it -- by the mouse or the focus, and of none when
+  // they point away; for the calendar to pick them out.
+  onPoint?: (ids: number[] | null) => void;
   // False to show the items as if they had no groups: no headings, no
   // dragging, no picker. Only the view: every item keeps its group, and an
   // edit leaves it there.
@@ -252,6 +256,7 @@ export function Table<T extends Item>({
   reload = NEVER_RELOADED,
   folding,
   query = "",
+  onPoint,
   groupsShown = true,
 }: Props<T>) {
   const { columns, endpoint, listKey, noun, grouping } = config;
@@ -653,10 +658,24 @@ export function Table<T extends Item>({
     setEditing({ id: item.id, base: item, draft: initDraft(item, context) });
   }
 
+  // What a row or a heading tells of being pointed at: by the mouse, or by
+  // the focus anywhere in it. The focus moving within it blurs and focuses it
+  // again in one event, which React draws once.
+  function pointing(ids: () => number[]) {
+    if (!onPoint) return {};
+    return {
+      onMouseEnter: () => onPoint(ids()),
+      onMouseLeave: () => onPoint(null),
+      onFocus: () => onPoint(ids()),
+      onBlur: () => onPoint(null),
+    };
+  }
+
   function viewRow(item: T) {
     return (
       <tr
         key={item.id}
+        {...pointing(() => [item.id])}
         className={classes(dragged?.id === item.id && "dragging", saving === item.id && "saving")}
         onDoubleClick={(event) => {
           if (!(event.target as HTMLElement).closest("button")) startEdit(item);
@@ -796,7 +815,10 @@ export function Table<T extends Item>({
     const open = !isFolded(id);
     const groupNoun = grouping?.noun.toLowerCase() ?? "group";
     return (
-      <tr className={classes("group-head", group !== null && saving === `group-${group.id}` && "saving")}>
+      <tr
+        {...pointing(() => (searching ? list.filter(matches) : list).map((item) => item.id))}
+        className={classes("group-head", group !== null && saving === `group-${group.id}` && "saving")}
+      >
         <th scope="rowgroup" colSpan={columns.length + 1}>
           {group && grouping?.endpoint && (
             // There while it cannot be moved too, so the heading does not shift with every save.
@@ -1012,7 +1034,8 @@ export function Table<T extends Item>({
   return (
     <>
       <div className="table-wrap">
-        <table id={`table-${config.id}`}>
+        {/* Leaving the table points at nothing, whatever a row going away under the pointer left behind. */}
+        <table id={`table-${config.id}`} onMouseLeave={onPoint && (() => onPoint(null))}>
           <thead>
             <tr>
               <th scope="col" className="num">

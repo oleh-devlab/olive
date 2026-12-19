@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 import { api } from "./api";
 import {
@@ -10,6 +10,7 @@ import {
   hourRange,
   minuteOf,
   plannedDays,
+  isPointed,
   segmentsByDay,
   shortDate,
   weekdayOf,
@@ -18,6 +19,7 @@ import {
 } from "./calendar";
 import { formatMinutes } from "./dates";
 import { Alert, ChevronLeft, ChevronRight, Refresh } from "./icons";
+import type { Pointed, Pointer } from "./pointing";
 import type { EntryType, ScheduleEntry, SolvedSchedule, Task } from "./types";
 
 const SPANS = [1, 3, 7];
@@ -56,6 +58,8 @@ interface Props {
   // the reader says otherwise, and who is told when they do.
   initialScroll?: boolean;
   onScrollChange?: (on: boolean) => void;
+  // What the reader points at in a table, for the calendar to pick out.
+  pointer?: Pointer;
 }
 
 export function Schedule({
@@ -68,6 +72,7 @@ export function Schedule({
   toolbarSlot,
   initialScroll = true,
   onScrollChange,
+  pointer,
 }: Props) {
   const [schedule, setSchedule] = useState<SolvedSchedule | null>(null);
   const [recalculating, setRecalculating] = useState(false);
@@ -77,6 +82,7 @@ export function Schedule({
   const [now, setNow] = useState(() => Date.now());
   // Counts the reader's returns to this tab, each of which reads the schedule again.
   const [returns, setReturns] = useState(0);
+  const pointed = useSyncExternalStore(pointer?.subscribe ?? noSubscription, pointer?.get ?? pointsAtNothing);
 
   useEffect(() => {
     const onVisible = () => {
@@ -226,7 +232,14 @@ export function Schedule({
       </div>
 
       {hours ? (
-        <CalendarGrid days={shown} byDay={byDay} hours={hours} present={present} scrollInside={scrollInside} />
+        <CalendarGrid
+          days={shown}
+          byDay={byDay}
+          hours={hours}
+          present={present}
+          scrollInside={scrollInside}
+          pointed={pointed}
+        />
       ) : (
         <p className="calendar-empty muted">
           Nothing is planned on {shown.length === 1 ? "this day" : "these days"}.
@@ -239,6 +252,9 @@ export function Schedule({
 }
 
 type Range = { from: number; to: number };
+
+const noSubscription = () => () => {};
+const pointsAtNothing = () => null;
 
 // The room the calendar has on the screen: the window from where the
 // calendar starts down, less what goes below it -- the line of what did not
@@ -282,14 +298,19 @@ interface GridProps {
   present: { day: string; minute: number };
   // Whether it may scroll inside itself when much taller than its room.
   scrollInside: boolean;
+  // What the reader points at in a table: picked out, the rest dimmed --
+  // while any of it is in the days shown, so pointing at what is not
+  // changes nothing rather than dim the whole calendar.
+  pointed: Pointed | null;
 }
 
 // The days side by side over the hours shown. It scrolls on its own, under the
 // days' names, when it is taller than the screen has room for.
-function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollInside }: GridProps) {
+function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollInside, pointed }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const range = { from: fromHour * 60, to: toHour * 60 };
   const segments = days.flatMap((day) => byDay.get(day) ?? []);
+  const pointing = segments.some((segment) => isPointed(segment.entry, pointed));
 
   // How wide a day is decides how many lines a name wraps to, and so how tall
   // the calendar is: measured before it is drawn.
@@ -368,7 +389,7 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
 
   return (
     <div
-      className={`calendar${scrolls ? " scrolls" : ""}${narrow ? " narrow" : ""}`}
+      className={`calendar${scrolls ? " scrolls" : ""}${narrow ? " narrow" : ""}${pointing ? " pointing" : ""}`}
       ref={scroller}
       style={
         {
@@ -418,7 +439,14 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
               <div className="calendar-past" style={{ height: axis.y(Math.min(present.minute, range.to)) }} />
             )}
             {(byDay.get(day) ?? []).map((segment, index) => (
-              <Entry key={index} segment={segment} range={range} y={axis.y} layout={layouts.get(segment)} />
+              <Entry
+                key={index}
+                segment={segment}
+                range={range}
+                y={axis.y}
+                layout={layouts.get(segment)}
+                pointed={pointing && isPointed(segment.entry, pointed)}
+              />
             ))}
             {day === present.day && nowShown && (
               <div className="calendar-now" style={{ top: axis.y(present.minute) }} title="Now" />
@@ -525,9 +553,11 @@ interface EntryProps {
   y: (minute: number) => number;
   // How the calendar made room for it; none for a time block.
   layout?: Layout;
+  // Whether it is one of what the reader points at in a table.
+  pointed?: boolean;
 }
 
-function Entry({ segment, range, y, layout }: EntryProps) {
+function Entry({ segment, range, y, layout, pointed = false }: EntryProps) {
   // A block can reach past the hours shown; only what is inside them is drawn.
   const shown = clip(segment, range);
   if (!shown) return null;
@@ -544,6 +574,7 @@ function Entry({ segment, range, y, layout }: EntryProps) {
     continued && "continued",
     continues && "continues",
     layout?.inline && "inline",
+    pointed && "pointed",
   ].filter(Boolean);
 
   return (

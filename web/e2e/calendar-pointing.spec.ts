@@ -1,0 +1,95 @@
+// Pointing at a row of a table -- or at a folder's heading, and so at what is
+// in it -- picks its entries out in the calendar and dims the rest, by the
+// mouse or by the focus. The test server never solves, so the schedule the
+// calendar draws is handed to the page here.
+
+import type { Page } from "@playwright/test";
+
+import { daysAhead, expect, heading, open, row, ROUTINES, test, type User } from "./fixtures";
+
+const entry = (page: Page, name: string) => page.locator(".calendar .entry").filter({ hasText: name });
+const calendar = (page: Page) => page.locator(".calendar");
+
+async function planned(page: Page, user: User) {
+  user.change((data) => {
+    data.folders = [{ id: 1, name: "Work" }];
+    data.tasks = [
+      { id: 1, name: "Report", duration: 90, folder_id: 1 },
+      { id: 2, name: "Read", duration: 30, folder_id: 1 },
+      { id: 3, name: "Walk", duration: 30 },
+      { id: 4, name: "Someday", duration: 30 },
+    ] as typeof data.tasks;
+    data.routines = [{ id: 1, name: "Gym", type: "fixed", repeat: "daily", duration: 60, time: "08:00" }] as typeof data.routines;
+  });
+  const at = (time: string) => daysAhead(0, `${time}:00+02:00`);
+  const item = (type: string, id: number, name: string, from: string, to: string, session = 1, sessions = 1) => ({
+    type, id, name, start: at(from), end: at(to), session, sessions,
+  });
+  await page.route("**/api/schedule", (route) =>
+    route.fulfill({
+      json: {
+        computed_at: daysAhead(0, "07:00:00+02:00"),
+        status: "OPTIMAL",
+        solve_time: 0.1,
+        planning_days: 3,
+        // Someday did not fit: pointing at it has nothing to pick out.
+        items: [
+          item("fixed_routine", 1, "Gym", "08:00", "09:00"),
+          item("task", 1, "Report", "10:00", "10:45", 1, 2),
+          item("task", 1, "Report", "11:00", "11:45", 2, 2),
+          item("task", 2, "Read", "12:00", "12:30"),
+          item("task", 3, "Walk", "13:00", "13:30"),
+        ],
+        skipped_task_ids: [4],
+        skipped_routines: [],
+        update_seconds: null,
+      },
+    }),
+  );
+  await open(page);
+  await expect(entry(page, "Walk")).toBeVisible();
+}
+
+test("pointing at a task picks out its sessions in the calendar and dims the rest", async ({ page, user }) => {
+  await planned(page, user);
+  await row(page, "Report").hover();
+  await expect(calendar(page)).toHaveClass(/pointing/);
+  await expect(entry(page, "Report")).toHaveCount(2);
+  for (const session of await entry(page, "Report").all()) await expect(session).toHaveClass(/pointed/);
+  await expect(entry(page, "Read")).not.toHaveClass(/pointed/);
+  await expect(entry(page, "Gym")).toHaveCSS("opacity", "0.35");
+
+  // A folder's heading: everything in it.
+  await heading(page, "Work").hover();
+  await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  await expect(entry(page, "Report").first()).toHaveClass(/pointed/);
+  await expect(entry(page, "Walk")).not.toHaveClass(/pointed/);
+
+  // Pointing away, or at what the calendar does not show, picks out nothing and dims nothing.
+  await row(page, "Someday").hover();
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+  await expect(entry(page, "Gym")).toHaveCSS("opacity", "1");
+  await row(page, "Walk").hover();
+  await expect(entry(page, "Walk")).toHaveClass(/pointed/);
+  await page.mouse.move(5, 5);
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+});
+
+test("the focus in a row points at it as the mouse does", async ({ page, user }) => {
+  await planned(page, user);
+  await row(page, "Read").getByRole("button", { name: "Edit" }).focus();
+  await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  // Within the row is still the row.
+  await page.keyboard.press("Tab");
+  await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  await page.getByRole("searchbox", { name: "Search tasks and folders" }).focus();
+  await expect(calendar(page)).not.toHaveClass(/pointing/);
+});
+
+test("a routine's row picks out the routine, not a task of the same number", async ({ page, user }) => {
+  await planned(page, user);
+  await page.getByRole("tab", { name: /Routines/ }).click();
+  await row(page, "Gym", ROUTINES).hover();
+  await expect(entry(page, "Gym")).toHaveClass(/pointed/);
+  await expect(entry(page, "Report").first()).not.toHaveClass(/pointed/);
+});

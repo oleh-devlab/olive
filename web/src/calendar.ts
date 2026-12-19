@@ -5,7 +5,8 @@
 // Days are "YYYY-MM-DD" strings and times of day are minutes since midnight.
 
 import { WEEKDAYS } from "./dates";
-import type { ScheduleEntry, SolvedSchedule } from "./types";
+import type { Pointed, PointedKind } from "./pointing";
+import type { EntryType, ScheduleEntry, SolvedSchedule } from "./types";
 
 export const DAY_MINUTES = 24 * 60;
 // What an entry's text takes, border and padding included: one line, and the
@@ -31,6 +32,20 @@ export const SPACING: Spacing = { hourPx: 24, gapPx: 8, linePx: LINE_PX };
 const LABEL_PX = 13;
 
 const isPlanned = (segment: Segment): boolean => segment.entry.type !== "time_block";
+
+// Which table's rows an entry of the calendar is one of: a fixed and a
+// flexible routine are both a routine's.
+const KIND_OF: Record<EntryType, PointedKind> = {
+  task: "task",
+  fixed_routine: "routine",
+  flexible_routine: "routine",
+  time_block: "time_block",
+};
+
+// Whether an entry is one of what the reader points at in a table.
+export function isPointed(entry: ScheduleEntry, pointed: Pointed | null): boolean {
+  return pointed !== null && KIND_OF[entry.type] === pointed.kind && typeof entry.id === "number" && pointed.ids.has(entry.id);
+}
 
 export const dayOf = (iso: string): string => iso.slice(0, 10);
 export const minuteOf = (iso: string): number => Number(iso.slice(11, 13)) * 60 + Number(iso.slice(14, 16));
