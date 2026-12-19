@@ -4,8 +4,10 @@ import { Close } from "./icons";
 
 // The settings, in a window over the page, a section at a time. A change is
 // made the moment it is chosen -- there is no Save: a number once it is typed
-// and left, or Enter is pressed. A section is drawn only while the window is
-// open, so one that reads what it shows reads it afresh each time.
+// and left, or Enter is pressed. Every section stays mounted, closed or not,
+// so a change still being saved as the window closes -- a number left by
+// clicking the close button -- is saved and answered rather than lost with
+// it; a section that reads what it shows reads it again on each opening.
 
 export interface SettingsSection {
   id: string;
@@ -66,13 +68,18 @@ export function SettingsDialog({
             ))}
           </nav>
         )}
-        {open && section && (
-          <section className="settings-section" aria-labelledby={`settings-section-${section.id}`}>
-            <h3 id={`settings-section-${section.id}`}>{section.title}</h3>
-            {section.kept && <p className="settings-kept muted">{section.kept}</p>}
-            {section.content}
+        {sections.map((candidate) => (
+          <section
+            key={candidate.id}
+            className="settings-section"
+            hidden={candidate.id !== section?.id}
+            aria-labelledby={`settings-section-${candidate.id}`}
+          >
+            <h3 id={`settings-section-${candidate.id}`}>{candidate.title}</h3>
+            {candidate.kept && <p className="settings-kept muted">{candidate.kept}</p>}
+            {candidate.content}
           </section>
-        )}
+        ))}
       </div>
     </dialog>
   );
@@ -90,11 +97,16 @@ export function Switch({
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const labelId = useId();
   const hintId = useId();
+  // Clicked anywhere on its line it switches, but it is named by its label
+  // alone: the hint is what describes it, not part of its name.
   return (
     <label className="setting">
       <span className="setting-text">
-        <span className="setting-label">{label}</span>
+        <span id={labelId} className="setting-label">
+          {label}
+        </span>
         {hint && (
           <span id={hintId} className="setting-hint">
             {hint}
@@ -105,6 +117,7 @@ export function Switch({
         type="checkbox"
         role="switch"
         checked={checked}
+        aria-labelledby={labelId}
         aria-describedby={hint ? hintId : undefined}
         onChange={(event) => onChange(event.target.checked)}
       />
@@ -163,8 +176,11 @@ export function Choice<V extends string | number>({
 
 // One setting that is a number: made once it is typed and left, or Enter is
 // pressed -- not at every keystroke, which would set 1 on the way to 14 --
-// and Escape puts back what it was. What the server refuses is said under
-// it, and the field goes back to what is set.
+// and Escape puts back what was typed. Being saved it is read-only rather
+// than disabled: a disabled field loses the focus, which is a blur, which
+// would save it again. What the server refuses is said under it, and the
+// field goes back to what is set. Typed, it is sent even when it reads as
+// what is shown, which another tab may have changed since.
 export function NumberSetting({
   label,
   hint,
@@ -187,27 +203,27 @@ export function NumberSetting({
   const inputId = useId();
   const hintId = useId();
   const errorId = useId();
-  // What is typed, while it is typed; none shows what is set.
+  // What is typed, while it is typed; then what is being saved; else what is set.
   const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const committing = useRef(false);
 
   async function commit() {
-    if (draft === null) return;
+    if (draft === null || committing.current) return;
     const typed = Number(draft);
-    if (draft.trim() === "" || !Number.isFinite(typed) || typed === value) {
-      setDraft(null);
-      return;
-    }
-    setSaving(true);
+    setDraft(null);
+    if (draft.trim() === "" || !Number.isFinite(typed)) return;
+    committing.current = true;
+    setSaving(typed);
     try {
       await onCommit(typed);
       setError(null);
     } catch (refused) {
       setError(refused instanceof Error ? refused.message : String(refused));
     } finally {
-      setSaving(false);
-      setDraft(null);
+      committing.current = false;
+      setSaving(null);
     }
   }
 
@@ -245,8 +261,9 @@ export function NumberSetting({
           min={min}
           max={max}
           step={step}
-          value={draft ?? String(value)}
-          disabled={saving}
+          value={draft ?? String(saving ?? value)}
+          readOnly={saving !== null}
+          aria-busy={saving !== null || undefined}
           aria-invalid={error ? true : undefined}
           aria-describedby={[hint && hintId, error && errorId].filter(Boolean).join(" ") || undefined}
           onChange={(event) => setDraft(event.target.value)}

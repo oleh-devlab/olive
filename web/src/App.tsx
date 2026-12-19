@@ -788,7 +788,7 @@ export default function App({ loginError }: { loginError?: string }) {
               id: "solver",
               title: "Solver",
               kept: "Kept with your schedule, for every page and the bot alike: the same as /schedule_channel settings in Discord.",
-              content: <SolverSettings onChange={dataChanged} fail={fail} />,
+              content: <SolverSettings open={settingsOpen} onChange={dataChanged} notify={notify} fail={fail} />,
             },
             {
               id: "page",

@@ -1280,11 +1280,21 @@ dialog p.settings-kept {
   color: var(--muted);
 }
 
-/* What was changed last, and its Undo: under the settings, in the window,
-   where the page's own line under its tabs is out of sight. */
-dialog p.settings-notice {
+/* What was changed last, and its Undo, and what went wrong: under the
+   settings, in the window, where the page's own line under its tabs is out
+   of sight -- and kept at the bottom of the section in sight however far it
+   is scrolled, on a short window or a phone. */
+.settings-notice {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+dialog .settings-notice p {
   min-height: 1.4em;
-  margin: 10px 0 0;
+  margin: 0;
   font-weight: 400;
 }
 

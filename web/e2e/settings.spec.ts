@@ -5,7 +5,7 @@
 
 import type { Page } from "@playwright/test";
 
-import { expect, heading, newFolder, open, row, TASKS, test, addTask } from "./fixtures";
+import { addTask, expect, heading, newFolder, open, row, TASKS, test } from "./fixtures";
 
 const settings = (page: Page) => page.getByRole("dialog", { name: "Settings" });
 const section = (page: Page, name: string) =>
@@ -121,4 +121,125 @@ test("the solver's settings are kept on the server, by the rules Discord's comma
   await settings(page).getByRole("status").getByRole("button", { name: "Undo" }).click();
   await expect(settings(page).getByRole("status")).toContainText("The time step is back to 1.");
   await expect(settings(page).getByRole("button", { name: "1 min", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test.describe("the solver's settings, under strain", () => {
+  const days = (page: Page) => settings(page).getByRole("spinbutton", { name: "Days planned ahead" });
+  const stored = (page: Page) =>
+    page.evaluate(() => fetch("/api/settings").then((answer) => answer.json())) as Promise<{
+      solver: { planning_days: number; step_minutes: number };
+    }>;
+
+  test("a number is sent once, and keeps the focus while it is saved", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    const puts: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT") puts.push(request.postData() ?? "");
+    });
+    await days(page).fill("21");
+    await days(page).press("Enter");
+    await expect(settings(page).getByRole("status")).toContainText("Days planned ahead set to 21.");
+    await expect(days(page)).toBeFocused();
+    expect(puts).toEqual(['{"planning_days":21}']);
+  });
+
+  test("a number left by closing the window is saved, and a refusal said on the page", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await days(page).fill("21");
+    await settings(page).getByRole("button", { name: "Close the settings" }).click();
+    await expect(settings(page)).toBeHidden();
+    await expect(page.locator("#status")).toContainText("Days planned ahead set to 21.");
+    expect((await stored(page)).solver.planning_days).toBe(21);
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await days(page).fill("90");
+    await settings(page).getByRole("button", { name: "Close the settings" }).click();
+    await expect(page.locator("#status")).toContainText("between 1 and 60");
+    expect((await stored(page)).solver.planning_days).toBe(21);
+  });
+
+  test("changes are written in the order made, whatever answers first", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    // The first change is held on its way; any after it would go straight through.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    await page.route("**/api/settings/solver", async (route) => {
+      if (first) {
+        first = false;
+        await gate;
+      }
+      await route.continue();
+    });
+    await settings(page).getByRole("button", { name: "5 min", exact: true }).click();
+    await settings(page).getByRole("button", { name: "15 min", exact: true }).click();
+    await page.waitForTimeout(300);
+    release();
+    await expect(settings(page).getByRole("button", { name: "15 min", exact: true })).toHaveAttribute("aria-pressed", "true");
+    expect((await stored(page)).solver.step_minutes).toBe(15);
+  });
+
+  test("what goes wrong is said in the window, and a session ended asks to sign in", async ({ page }) => {
+    await open(page);
+    let fail = true;
+    await page.route("**/api/settings", (route) => (fail ? route.fulfill({ status: 500, json: { error: "Broken." } }) : route.fallback()));
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(settings(page).getByRole("alert")).toContainText("could not be read");
+    fail = false;
+    await settings(page).getByRole("button", { name: "Try again" }).click();
+    await expect(days(page)).toHaveValue("14");
+
+    await page.route("**/api/settings/solver", (route) => route.fulfill({ status: 500, json: { error: "Broken." } }));
+    await settings(page).getByRole("button", { name: "5 min", exact: true }).click();
+    await expect(settings(page).getByRole("alert")).toContainText("Broken.");
+
+    await page.unroute("**/api/settings/solver");
+    await page.route("**/api/settings/solver", (route) => route.fulfill({ status: 401, json: { error: "Not signed in." } }));
+    await days(page).fill("21");
+    await days(page).press("Enter");
+    await expect(page.getByRole("link", { name: "Sign in with Discord" })).toBeVisible();
+  });
+
+  test("another tab's change is read on coming back, and a number typed is sent even as shown", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(days(page)).toHaveValue("14");
+    // Another tab sets 21.
+    await page.evaluate(() =>
+      fetch("/api/settings/solver", { method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"planning_days": 21}' }),
+    );
+    // Typed over, key by key, as a person types it.
+    await days(page).fill("");
+    await days(page).pressSequentially("14");
+    await days(page).press("Enter");
+    await expect.poll(async () => (await stored(page)).solver.planning_days).toBe(14);
+
+    await page.evaluate(() =>
+      fetch("/api/settings/solver", { method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"planning_days": 30}' }),
+    );
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(days(page)).toHaveValue("30");
+  });
+
+  test("on a short window, what was changed stays in sight", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 380 });
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await days(page).fill("21");
+    await days(page).press("Enter");
+    const line = settings(page).getByRole("status");
+    await expect(line).toContainText("set to 21");
+    await expect(line).toBeInViewport();
+    await expect(line.getByRole("button", { name: "Undo" })).toBeInViewport();
+  });
+});
+
+test("a switch is named by its label alone, its hint what describes it", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await section(page, "Page");
+  await expect(settings(page).getByRole("switch", { name: "Timer panel", exact: true })).toHaveAccessibleDescription(/Beside the calendar/);
 });
