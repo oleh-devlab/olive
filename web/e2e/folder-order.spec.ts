@@ -6,7 +6,7 @@
 
 import type { Page } from "@playwright/test";
 
-import { addTask, expect, heading, newFolder, open, status, TASKS, test } from "./fixtures";
+import { addTask, expect, heading, hold, newFolder, open, status, TASKS, test } from "./fixtures";
 
 /** The folders' names, in the order their headings are shown. */
 const shown = (page: Page) =>
@@ -137,23 +137,64 @@ test("on a touch screen, which cannot drag, the arrows are always there", async 
 });
 
 test("Undo puts a folder back after what was before it when what followed it is gone", async ({ page, user }) => {
+  await open(page);
+  for (const name of ["A", "B", "C", "D"]) await newFolder(page, name);
+  await arrow(page, "B", "down").click();
+  await expect.poll(() => shown(page)).toEqual(["A", "C", "B", "D"]);
+  await written(page, "B");
+  // Its Undo would put it back before C, which another tab has deleted
+  // meanwhile, moving B to the end too.
+  user.change((data) => {
+    const [a, , b, d] = data.folders!;
+    data.folders = [a, d, b];
+  });
+
+  await status(page).getByRole("button", { name: "Undo" }).click();
+  await expect(status(page)).toContainText("Folder “B” is back in its place.");
+  await expect.poll(() => shown(page)).toEqual(["A", "B", "D"]);
+  expect(user.read().folders?.map((folder) => folder.name)).toEqual(["A", "B", "D"]);
+});
+
+test("an Undo pressed while another move is saved is done once that one is", async ({ page, user }) => {
   await threeFolders(page);
   await arrow(page, "Work", "down").click();
   await expect.poll(() => shown(page)).toEqual(["Home", "Work", "Garden"]);
   await written(page, "Work");
-  // Undo would put it back before Home, which another tab has deleted meanwhile.
-  user.change((data) => {
-    data.folders = data.folders!.filter((folder) => folder.name !== "Home");
-  });
-  await newFolder(page, "Study");
-  await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Study"]);
-  await arrow(page, "Study", "up").click();
-  await expect.poll(() => shown(page)).toEqual(["Work", "Study", "Garden"]);
-  await written(page, "Study");
 
+  const release = await hold(page, "**/api/folders/*/place");
+  await arrow(page, "Garden", "up").click();
+  await expect.poll(() => shown(page)).toEqual(["Home", "Garden", "Work"]);
   await status(page).getByRole("button", { name: "Undo" }).click();
-  await expect(status(page)).toContainText("Folder “Study” is back in its place.");
-  await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Study"]);
+  // Released, the gate lets every request after through as well.
+  release();
+
+  // Work back before Home, where it was, with Garden's move kept.
+  await expect(status(page)).toContainText("Folder “Work” is back in its place.");
+  await expect.poll(() => shown(page)).toEqual(["Work", "Home", "Garden"]);
+  expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Home", "Garden"]);
+});
+
+test("Undo of a folder deleted or renamed since says so, by the name it has now", async ({ page, user }) => {
+  await threeFolders(page);
+  await arrow(page, "Home", "down").click();
+  await expect.poll(() => shown(page)).toEqual(["Work", "Garden", "Home"]);
+  await written(page, "Home");
+  // Another tab renamed it, and deleted both it was between.
+  user.change((data) => {
+    data.folders = data.folders!.filter((folder) => folder.name === "Home").map((folder) => ({ ...folder, name: "House" }));
+  });
+  await status(page).getByRole("button", { name: "Undo" }).click();
+  await expect(status(page)).toContainText("Folder “House” stays where it is: what it was between is gone.");
+
+  await newFolder(page, "Study");
+  await arrow(page, "House", "down").click();
+  await written(page, "House");
+  user.change((data) => {
+    data.folders = data.folders!.filter((folder) => folder.name !== "House");
+  });
+  await status(page).getByRole("button", { name: "Undo" }).click();
+  await expect(status(page)).toContainText("Folder “House” is gone.");
+  await expect.poll(() => shown(page)).toEqual(["Study"]);
 });
 
 test("a folder placed before one deleted meanwhile goes back where it was", async ({ page, user }) => {

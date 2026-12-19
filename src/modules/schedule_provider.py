@@ -3,6 +3,8 @@ import dataclasses
 import datetime
 import json
 import logging
+import os
+import threading
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
@@ -237,8 +239,12 @@ def folder_to_dict(folder: Folder) -> dict:
     return {"id": folder.id, "name": folder.name}
 
 
+def _folder_fields(d: dict) -> dict:
+    return {"id": d.get("id"), "name": d.get("name", "")}
+
+
 def _dict_to_folder(d: dict) -> Folder:
-    return Folder(id=d.get("id"), name=d.get("name", ""))
+    return Folder(**_folder_fields(d))
 
 
 def timeblock_to_dict(block: TimeBlock) -> dict:
@@ -262,7 +268,8 @@ def timeblock_to_dict(block: TimeBlock) -> dict:
     return d
 
 
-def _dict_to_timeblock(d: dict) -> TimeBlock:
+def _timeblock_fields(d: dict) -> dict:
+    """A stored time block's fields, read: what its class is built from, and judges."""
     start = d.get("start")
     if isinstance(start, str):
         start = _deserialize_datetime(start)
@@ -278,14 +285,18 @@ def _dict_to_timeblock(d: dict) -> TimeBlock:
         # src/scripts/migrate_timeblock_repeat.py rewrites those in place.
         repeat = REPEAT_DAILY if d.get("daily", True) else REPEAT_ONCE
 
-    return TimeBlock(
-        id=d.get("id"),
-        start=start,
-        end=end,
-        daily=(repeat == REPEAT_DAILY),
-        name=d.get("name", ""),
-        weekdays=d.get("weekdays") if repeat == REPEAT_WEEKLY else None,
-    )
+    return {
+        "id": d.get("id"),
+        "start": start,
+        "end": end,
+        "daily": repeat == REPEAT_DAILY,
+        "name": d.get("name", ""),
+        "weekdays": d.get("weekdays") if repeat == REPEAT_WEEKLY else None,
+    }
+
+
+def _dict_to_timeblock(d: dict) -> TimeBlock:
+    return TimeBlock(**_timeblock_fields(d))
 
 
 def routine_to_dict(routine: Routine) -> dict:
@@ -314,7 +325,8 @@ def routine_to_dict(routine: Routine) -> dict:
     }
 
 
-def _dict_to_routine(d: dict) -> Routine:
+def _routine_fields(d: dict) -> dict:
+    """A stored routine's fields, read: what its class is built from, and judges."""
     # Handle time/datetime parsing for time and deadline_time
     r_time = d.get("time")
     if isinstance(r_time, str):
@@ -330,20 +342,24 @@ def _dict_to_routine(d: dict) -> Routine:
         else:
             r_deadline = _deserialize_time(r_deadline)
 
-    return Routine(
-        id=d.get("id"),
-        name=d.get("name", ""),
-        depends_on=d.get("depends_on", []),
-        type=d.get("type", "fixed"),
-        repeat=d.get("repeat", "daily"),
-        duration=_deserialize_timedelta(d.get("duration", 0)) or datetime.timedelta(minutes=0),
-        time=r_time,
-        deadline_time=r_deadline,
-        weekdays=d.get("weekdays"),
-        priority=d.get("priority", 0),
-        break_duration=_deserialize_timedelta(d.get("break_duration", 0)) or datetime.timedelta(minutes=0),
-        resume_after=_deserialize_date(d.get("resume_after")),
-    )
+    return {
+        "id": d.get("id"),
+        "name": d.get("name", ""),
+        "depends_on": d.get("depends_on", []),
+        "type": d.get("type", "fixed"),
+        "repeat": d.get("repeat", "daily"),
+        "duration": _deserialize_timedelta(d.get("duration", 0)) or datetime.timedelta(minutes=0),
+        "time": r_time,
+        "deadline_time": r_deadline,
+        "weekdays": d.get("weekdays"),
+        "priority": d.get("priority", 0),
+        "break_duration": _deserialize_timedelta(d.get("break_duration", 0)) or datetime.timedelta(minutes=0),
+        "resume_after": _deserialize_date(d.get("resume_after")),
+    }
+
+
+def _dict_to_routine(d: dict) -> Routine:
+    return Routine(**_routine_fields(d))
 
 
 def _folder_key(name: str) -> str:
@@ -939,31 +955,64 @@ def _empty_schedule() -> dict:
     return {"tasks": [], "time_blocks": [], "routines": [], "completed_tasks": []}
 
 
-def _set_aside(filepath: Path, reason: object) -> dict:
-    """Moves an unreadable schedule file out of the way, keeping it, and hands out an empty schedule."""
+# Held while a schedule file is put in place and while one is set aside, so
+# that a reader off the event loop -- the solver's -- setting aside the file it
+# read cannot take a file written meanwhile with it.
+_file_lock = threading.Lock()
+
+
+def _set_aside(filepath: Path, read: os.stat_result, reason: object) -> bool:
+    """
+    Moves an unreadable schedule file out of the way, keeping it, and says
+    whether it did: not when the file there is no longer the one that was
+    read -- written since, or set aside already by another reader -- which is
+    then for the caller to read again.
+    """
     aside = filepath.with_name(f"{filepath.name}.unreadable-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}")
-    filepath.rename(aside)
+    with _file_lock:
+        try:
+            now = filepath.stat()
+        except FileNotFoundError:
+            return False
+        if (now.st_ino, now.st_mtime_ns, now.st_size) != (read.st_ino, read.st_mtime_ns, read.st_size):
+            return False
+        filepath.rename(aside)
     logger.error(
         "Schedule file %s could not be read (%s); kept as %s, the user starts over empty", filepath, reason, aside
     )
-    return _empty_schedule()
+    return True
+
+
+# What each list of a schedule file holds, read by the provider's own code
+# alone: the fields an item's class is built from, before the class judges
+# them. The shape check below parses with these and not the classes, which are
+# the vendored scheduler's and judge as it sees fit -- a check it adds in a
+# later version is for its readers to raise, loudly, with the file left where
+# it is; not for this one to set every file failing it aside as no schedule.
+_STORED_FIELDS: dict[str, Callable[[dict], dict]] = {
+    "tasks": _task_fields,
+    "completed_tasks": _task_fields,
+    "routines": _routine_fields,
+    "time_blocks": _timeblock_fields,
+    "folders": _folder_fields,
+}
 
 
 def _misshapen(data: dict) -> str | None:
     """
     What makes a schedule file's data no schedule, or None when nothing does:
-    an item list that is not a list, an entry that is not an item its kind's
-    reader takes, an id or a mark that is not a whole number. Checked once, as
-    the file is read, rather than met by whichever reader comes to it first --
-    each in a way of its own, every read of the user's schedule failing, and
-    nothing saying where. A time block may have no id yet: it is given one as
-    it is read (see `_load_data`).
+    an item list that is not a list, an entry that is no object or whose
+    fields cannot be read, an id or a mark that is not a whole number. Checked
+    once, as the file is read, rather than met by whichever reader comes to it
+    first -- each in a way of its own, every read of the user's schedule
+    failing, and nothing saying where. An item may have no id: the bot once
+    stored routines and time blocks without, and `_load_data` gives them one.
     """
-    readers = [(kind.list_key, kind.mark_key, kind.from_dict) for kind in KINDS.values()]
-    readers.append(("completed_tasks", None, _dict_to_completed_task))
-    for list_key, mark_key, read in readers:
-        if mark_key is not None and mark_key in data and type(data[mark_key]) is not int:
+    marks = [kind.mark_key for kind in KINDS.values()]
+    for mark_key in marks:
+        if mark_key in data and data[mark_key] is not None and type(data[mark_key]) is not int:
             return f"'{mark_key}' is {data[mark_key]!r}, not a whole number"
+    for list_key, read in _STORED_FIELDS.items():
         items = data.get(list_key, [])
         if not isinstance(items, list):
             return f"'{list_key}' is a JSON {type(items).__name__}, not a list"
@@ -972,7 +1021,7 @@ def _misshapen(data: dict) -> str | None:
             if not isinstance(item, dict):
                 return f"{where} is a JSON {type(item).__name__}, not an item"
             item_id = item.get("id")
-            if type(item_id) is not int and not (list_key == "time_blocks" and not item_id):
+            if item_id is not None and type(item_id) is not int:
                 return f"{where} has the id {item_id!r}, not a whole number"
             try:
                 read(item)
@@ -998,25 +1047,33 @@ class ScheduleProvider:
         was wrong and where, for the operator to mend it and put it back.
         """
         filepath = get_schedule_file(user_id)
-        try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except FileNotFoundError:
-            return _empty_schedule()
-        except ValueError as e:  # not JSON, or not UTF-8
-            return _set_aside(filepath, e)
-        if not isinstance(data, dict):
-            return _set_aside(filepath, f"a JSON {type(data).__name__}, not an object")
-        wrong = _misshapen(data)
-        if wrong:
-            return _set_aside(filepath, wrong)
-        # A block stored before blocks had ids is given one as it is read, the
-        # same one every read until a write keeps it: readers never write, and
-        # some read off the event loop, as the solver does.
-        block = KINDS["time_block"]
-        for stored in data.get(block.list_key, []):
-            if isinstance(stored, dict) and not stored.get("id"):
-                stored["id"] = self._next_id(data, block)
+        # Round again only when the file was replaced while it was being judged.
+        while True:
+            try:
+                with open(filepath, "r", encoding="utf-8") as f:
+                    read = os.fstat(f.fileno())
+                    data = json.load(f)
+            except FileNotFoundError:
+                return _empty_schedule()
+            except ValueError as e:  # not JSON, or not UTF-8
+                wrong = e
+            else:
+                wrong = (
+                    f"a JSON {type(data).__name__}, not an object" if not isinstance(data, dict) else _misshapen(data)
+                )
+            if not wrong:
+                break
+            if _set_aside(filepath, read, wrong):
+                return _empty_schedule()
+        # An item stored before it had an id -- time blocks and, for a while,
+        # routines were -- is given one as it is read, the same one every read
+        # until a write keeps it: readers never write, and some read off the
+        # event loop, as the solver does. Without one it could be neither
+        # edited nor removed.
+        for kind in KINDS.values():
+            for stored in data.get(kind.list_key, []):
+                if not stored.get("id"):
+                    stored["id"] = self._next_id(data, kind)
         return data
 
     def _save_data(self, user_id: int, data: dict):
@@ -1034,7 +1091,8 @@ class ScheduleProvider:
         # otherwise hand that item's id to the next one made.
         marks = {kind.mark_key: max(_last_id(on_disk, kind), _last_id(data, kind)) for kind in KINDS.values()}
         data = {**data, **{key: mark for key, mark in marks.items() if mark}}
-        write_json(get_schedule_file(user_id), data, indent=4, ensure_ascii=False)
+        with _file_lock:
+            write_json(get_schedule_file(user_id), data, indent=4, ensure_ascii=False)
         if _solver_inputs(data) != _solver_inputs(on_disk):
             _data_changed(user_id)
 

@@ -816,10 +816,10 @@ tbody.drop-target tr.group-head th {
 }
 
 /* Its arrows, among the heading's buttons, are every other way to move it:
-   always there on a touch screen, which cannot drag; with a mouse, shown as
-   the grip is, on the heading pointed at, or while one has the focus. They
+   always there where there is a touch screen, which cannot drag, even beside
+   a mouse; with a mouse alone, shown as the grip is, on the heading pointed at, or while one has the focus. They
    keep their room while hidden, or the column would change width with them. */
-@media (hover: hover) {
+@media (hover: hover) and (not (any-pointer: coarse)) {
   tr.group-head .group-move {
     opacity: 0;
   }
@@ -841,7 +841,7 @@ tr.group-head .group-move[aria-disabled="true"]:hover {
   color: var(--muted);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (not (any-pointer: coarse)) {
   tr.group-head:not(:hover, :focus-within) .group-move[aria-disabled="true"] {
     opacity: 0;
   }

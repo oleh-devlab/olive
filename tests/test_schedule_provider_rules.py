@@ -795,14 +795,70 @@ class TestTheFileOnDisk(ProviderTestCase):
                 kept[0].unlink()
 
     def test_one_from_before_a_field_or_an_id_is_still_read_as_it_is(self):
+        # For a day in July 2026 routines were stored without an id, as time
+        # blocks were before blocks had them: such files are still about.
         old = {
             "tasks": [{"id": 1, "name": "Report", "duration": 30}],
+            "routines": [{"name": "Walk", "type": "flexible", "duration": 20}],
             "time_blocks": [{"start": "2026-01-05T09:00:00", "end": "2026-01-05T10:00:00", "daily": False}],
         }
         self.path().write_text(json.dumps(old))
         with self.assertNoLogs(schedule_provider.logger, "ERROR"):
             self.assertEqual([t.name for t in self.provider.list_tasks(USER)], ["Report"])
             self.assertEqual(len(self.provider.list_time_blocks(USER)), 1)
+            walk = self.provider.list_routines(USER)
+        # Given an id as it is read, the same on every read, so it can be
+        # changed and removed like any other.
+        self.assertEqual([(r.id, r.name) for r in walk], [(1, "Walk")])
+        self.assertEqual([r.id for r in self.provider.list_routines(USER)], [1])
+        self.assertTrue(self.provider.remove_routine(USER, 1))
+        self.assertEqual(self.provider.list_routines(USER), [])
+        self.assertEqual([t.name for t in self.provider.list_tasks(USER)], ["Report"])
+
+    def test_what_the_scheduler_itself_refuses_is_its_to_say_and_the_file_stays(self):
+        # Its classes judge what they are built from, and may judge more in a
+        # later version: that is no file to set aside, every user's at once.
+        refused = {
+            "tasks": [{"id": 1, "name": "Report", "duration": 30, "min_chunk_duration": 20, "max_chunk_duration": 10}]
+        }
+        self.path().write_text(json.dumps(refused))
+        with self.assertNoLogs(schedule_provider.logger, "ERROR"), self.assertRaises(ValueError):
+            self.provider.list_tasks(USER)
+        self.assertEqual(json.loads(self.path().read_text()), refused)
+        self.assertEqual(list(self.path().parent.glob("*.unreadable-*")), [])
+
+    def test_a_file_written_while_a_bad_one_was_judged_is_not_set_aside_with_it(self):
+        # The solver reads off the event loop: while it judges a bad file, a
+        # write on the loop may set that aside itself and put a new one there.
+        self.path().write_text(json.dumps({"folders": None}))
+        replaced = {"tasks": [{"id": 1, "name": "Added meanwhile", "duration": 30}]}
+        judge = schedule_provider._misshapen
+
+        def meanwhile(data):
+            wrong = judge(data)
+            if wrong and self.path().exists():
+                self.path().rename(self.path().with_name("elsewhere"))
+                self.path().write_text(json.dumps(replaced))
+            return wrong
+
+        with mock.patch.object(schedule_provider, "_misshapen", side_effect=meanwhile):
+            self.assertEqual([t.name for t in self.provider.list_tasks(USER)], ["Added meanwhile"])
+        self.assertEqual(json.loads(self.path().read_text()), replaced)
+        self.assertEqual(list(self.path().parent.glob("*.unreadable-*")), [])
+
+    def test_a_file_another_reader_set_aside_first_is_read_as_none(self):
+        self.path().write_text(json.dumps({"folders": None}))
+        judge = schedule_provider._misshapen
+
+        def first_elsewhere(data):
+            wrong = judge(data)
+            if self.path().exists():
+                self.path().rename(self.path().with_name(self.path().name + ".unreadable-other"))
+            return wrong
+
+        with mock.patch.object(schedule_provider, "_misshapen", side_effect=first_elsewhere):
+            self.assertEqual(self.provider.list_tasks(USER), [])
+        self.assertEqual(len(list(self.path().parent.glob("*.unreadable-*"))), 1)
 
     def test_one_that_cannot_be_read_at_all_is_an_error_not_an_empty_schedule(self):
         self.path().mkdir()  # opening it fails the way a disk or a permission would

@@ -294,6 +294,8 @@ export function Table<T extends Item>({
   // `saving`: a second click before the first has rendered, or an Undo
   // offered in an earlier render, would read `saving` from before.
   const writing = useRef(false);
+  // Settles when the write under way, if any, is done.
+  const written = useRef<Promise<void>>(Promise.resolve());
   // Every read of the listing is numbered and only the latest is shown: two
   // in flight -- one after a write, one on a reload -- can come back the
   // other way round, and the older would put back what the newer has not.
@@ -370,11 +372,14 @@ export function Table<T extends Item>({
     };
   }, [endpoint, apply, fail, reload]);
 
-  // Runs a write unless one is under way, marking the row it is about.
-  async function write(what: number | string, run: () => Promise<void>) {
-    if (writing.current) return;
+  // Runs a write unless one is under way, marking the row it is about; false
+  // when one was, and this one did not run.
+  async function write(what: number | string, run: () => Promise<void>): Promise<boolean> {
+    if (writing.current) return false;
     writing.current = true;
     setSaving(what);
+    let done = () => {};
+    written.current = new Promise((resolve) => (done = resolve));
     try {
       await run();
     } catch (error) {
@@ -382,7 +387,16 @@ export function Table<T extends Item>({
     } finally {
       writing.current = false;
       setSaving(null);
+      done();
     }
+    return true;
+  }
+
+  // An Undo pressed while another write was under way: its notice went with
+  // the press, so rather than be lost it runs once that write is done.
+  async function undoWhenWritten(undo: () => Promise<void>) {
+    await written.current;
+    await undo();
   }
 
   // Keeps an item just written listed under the search it was written under.
@@ -503,7 +517,7 @@ export function Table<T extends Item>({
   // nothing further.
   async function move(id: number, to: Place, from: Place | null) {
     if (!grouping) return;
-    await write(id, async () => {
+    const ran = await write(id, async () => {
       setItems((current) => current.map((item) => (item.id === id ? { ...item, [grouping.field]: to.group } : item)));
       try {
         await api("PUT", `${endpoint}/${id}/${grouping.path}`, { [grouping.field]: to.group });
@@ -517,6 +531,7 @@ export function Table<T extends Item>({
       if (from) notify(`${noun} #${id} moved to “${to.name}”.`, () => void move(id, from, null));
       else notify(`${noun} #${id} is back in “${to.name}”.`);
     });
+    if (!ran && !from) await undoWhenWritten(() => move(id, to, null));
   }
 
   // Puts a group among the others where `at` says, and nothing else of it or
@@ -525,21 +540,29 @@ export function Table<T extends Item>({
   // The order is kept on the server with the user's data, so every page they
   // open shows it. It goes there at once, and back with the listing if the
   // server refuses; the notice says where it went and offers to put it back
-  // where it was (`where` its neighbours then), which offers nothing further. `focus` names what takes the
-  // focus once it is drawn there, for a group moved from the keyboard.
+  // where it was (`where` its neighbours then), which offers nothing
+  // further. `focus` names what takes the focus once it is drawn there, for a
+  // group moved from the keyboard.
   async function place(group: Item, where: Placement | Beside, undoable: boolean, focus?: string) {
     const endpoint = grouping?.endpoint;
     if (!endpoint) return;
     const was = besideOf(groups, group.id);
-    await write(`group-${group.id}`, async () => {
+    const ran = await write(`group-${group.id}`, async () => {
       let at: Placement | undefined;
       if ("prev" in where) {
         // Put back where it was, among the groups as they are now -- read
-        // again, since another tab may have deleted what it was beside --
-        // rather than as they were when Undo was offered.
-        at = backTo((await load())?.groups ?? groups, group.id, where);
+        // again, since another tab may have deleted what it was beside, or
+        // the group itself, or renamed it -- rather than as they were when
+        // Undo was offered.
+        const listed = (await load())?.groups ?? groups;
+        const now = listed.find((other) => other.id === group.id);
+        if (!now) {
+          notify(`${grouping.noun} “${group.name}” is gone.`);
+          return;
+        }
+        at = backTo(listed, group.id, where);
         if (!at) {
-          notify(`${grouping.noun} “${group.name}” stays where it is: what it was between is gone.`);
+          notify(`${grouping.noun} “${now.name}” stays where it is: what it was between is gone.`);
           return;
         }
       } else {
@@ -548,7 +571,9 @@ export function Table<T extends Item>({
       const to = at;
       setGroups((current) => placed(current, group.id, to));
       if (focus) {
-        // Once it is drawn in its new place, which may have taken it out of the page and back.
+        // Once it is drawn in its new place, which took it out of the page
+        // and back. React puts the focus back on what it moved, as far as
+        // Chromium goes; this is for wherever it does not.
         window.requestAnimationFrame(() => document.querySelector<HTMLElement>(focus)?.focus());
       }
       try {
@@ -563,6 +588,7 @@ export function Table<T extends Item>({
       if (undoable) notify(`${what} moved${movedTo(now, to)}.`, () => void place(group, was, false));
       else notify(`${what} is back in its place.`);
     });
+    if (!ran && !undoable) await undoWhenWritten(() => place(group, where, false));
   }
 
   function startGroupDrag(event: DragEvent<HTMLElement>, group: Item) {
