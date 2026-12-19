@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "./api";
-import { FolderDialog, SkipDialog, SpendDialog, type Naming } from "./dialogs";
+import { FolderDialog, SkipDialog, SpendDialog, type Naming, type Skipping } from "./dialogs";
 import { sectionIds, type Folded } from "./columns";
 import {
   ChevronsDownUp,
@@ -25,7 +25,7 @@ import { SolverSettings } from "./SolverSettings";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
 import { TimerPanel } from "./TimerPanel";
-import type { Folder, Limits, Listing, Me, Routine, SolvedSchedule, Task } from "./types";
+import type { Folder, Limits, Listing, Me, SolvedSchedule, Task } from "./types";
 
 // What `/oauth/callback` sends back in `?error=` when signing in did not work.
 export const LOGIN_ERRORS: Record<string, string> = {
@@ -258,7 +258,13 @@ export default function App({ loginError }: { loginError?: string }) {
   const [completed, setCompleted] = useState<Task[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [spending, setSpending] = useState<Task | null>(null);
-  const [skipping, setSkipping] = useState<Routine | null>(null);
+  const [skipping, setSkipping] = useState<Skipping | null>(null);
+  // The same function every render: the calendar's entries are drawn again
+  // only when what they are handed changes.
+  const skipFromCalendar = useCallback(
+    (routine: Skipping["routine"], day: string) => setSkipping({ routine, day }),
+    [],
+  );
   const [naming, setNaming] = useState<Naming | null>(null);
   const [tasksReload, setTasksReload] = useState<Reload>({ version: 0, renew: false });
   const [routinesReload, setRoutinesReload] = useState<Reload>({ version: 0, renew: false });
@@ -423,7 +429,7 @@ export default function App({ loginError }: { loginError?: string }) {
     }
   }
 
-  async function skip(routine: Routine, resumeAfter: string) {
+  async function skip(routine: Skipping["routine"], resumeAfter: string) {
     try {
       await api("POST", `/api/routines/${routine.id}/skip`, { resume_after: resumeAfter });
       setRoutinesReload((reload) => ({ version: reload.version + 1, renew: false }));
@@ -580,6 +586,7 @@ export default function App({ loginError }: { loginError?: string }) {
                 onSolved={setSolved}
                 tasks={tasks}
                 pointer={pointer}
+                onSkip={skipFromCalendar}
               />
             </div>
 
@@ -746,7 +753,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   query={queryOf("routines")}
                   pointing={{ pointer, kind: "routine" }}
                   actions={(routine) => (
-                    <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping(routine)} />
+                    <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping({ routine })} />
                   )}
                 />
               </div>
@@ -847,9 +854,9 @@ export default function App({ loginError }: { loginError?: string }) {
         onClose={() => setNaming(null)}
       />
       <SkipDialog
-        routine={skipping}
+        skipping={skipping}
         onDone={(resumeAfter) => {
-          if (skipping && resumeAfter !== null) void skip(skipping, resumeAfter);
+          if (skipping && resumeAfter !== null) void skip(skipping.routine, resumeAfter);
           setSkipping(null);
         }}
       />

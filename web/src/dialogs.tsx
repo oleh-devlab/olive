@@ -133,17 +133,26 @@ export function FolderDialog({
   );
 }
 
-export function SkipDialog({ routine, onDone }: { routine: Routine | null; onDone: (resumeAfter: string | null) => void }) {
+// A routine to skip, from its row or from its entry in the calendar: the
+// entry's day is offered first, as Discord's buttons under each day skip it
+// up to that day -- or today, for a day already begun or one gone by.
+export interface Skipping {
+  routine: Pick<Routine, "id" | "name">;
+  day?: string;
+}
+
+export function SkipDialog({ skipping, onDone }: { skipping: Skipping | null; onDone: (resumeAfter: string | null) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const until = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!routine || !dialog.current || !until.current) return;
-    until.current.min = localToday();
-    until.current.value = localToday();
+    if (!skipping || !dialog.current || !until.current) return;
+    const today = localToday();
+    until.current.min = today;
+    until.current.value = skipping.day && skipping.day > today ? skipping.day : today;
     dialog.current.returnValue = "";
     dialog.current.showModal();
-  }, [routine]);
+  }, [skipping]);
 
   return (
     <dialog
@@ -156,7 +165,7 @@ export function SkipDialog({ routine, onDone }: { routine: Routine | null; onDon
     >
       <form method="dialog">
         <p>
-          Skip “<span id="skip-name">{routine?.name}</span>” up to and including:
+          Skip “<span id="skip-name">{skipping?.routine.name}</span>” up to and including:
         </p>
         <input id="skip-until" ref={until} type="date" required />
         <div className="dialog-actions">

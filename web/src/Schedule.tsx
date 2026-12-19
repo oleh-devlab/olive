@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type KeyboardEvent,
 } from "react";
 
 import { api } from "./api";
@@ -72,7 +73,13 @@ interface Props {
   // What the reader points at: in a table, for the calendar to pick out; in
   // the calendar, for its table to.
   pointer?: Pointer;
+  // Asked to skip a routine from its entry, offering the day it is on; kept
+  // the same function, or every entry is drawn again (see Entry).
+  onSkip?: OnSkip;
 }
+
+// A routine to skip, as its entry knows it, and the day the entry is on.
+type OnSkip = (routine: { id: number; name: string }, day: string) => void;
 
 export function Schedule({
   version,
@@ -85,6 +92,7 @@ export function Schedule({
   scrollInside,
   onScrollChange,
   pointer,
+  onSkip,
 }: Props) {
   const [schedule, setSchedule] = useState<SolvedSchedule | null>(null);
   const [recalculating, setRecalculating] = useState(false);
@@ -250,6 +258,7 @@ export function Schedule({
           scrollInside={scrollInside}
           pointed={pointed}
           onPoint={pointAt}
+          onSkip={onSkip}
         />
       ) : (
         <p className="calendar-empty muted">
@@ -324,11 +333,21 @@ interface GridProps {
   pointed: Pointed | null;
   // Told of the entry pointed at in it, and of none once the pointer leaves.
   onPoint?: (entry: ScheduleEntry | null) => void;
+  onSkip?: OnSkip;
 }
 
 // The days side by side over the hours shown. It scrolls on its own, under the
 // days' names, when it is taller than the screen has room for.
-function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollInside, pointed, onPoint }: GridProps) {
+function CalendarGrid({
+  days,
+  byDay,
+  hours: [fromHour, toHour],
+  present,
+  scrollInside,
+  pointed,
+  onPoint,
+  onSkip,
+}: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const range = useMemo(() => ({ from: fromHour * 60, to: toHour * 60 }), [fromHour, toHour]);
   // By what the days are, not by the array: the page hands a new one each
@@ -501,6 +520,7 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
                 layout={layouts.get(segment)}
                 pointed={pointing && isPointed(segment.entry, pointed)}
                 onPoint={onPoint}
+                onSkip={onSkip}
               />
             ))}
             {day === present.day && nowShown && (
@@ -611,11 +631,13 @@ interface EntryProps {
   // Whether it is one of what the reader points at, here or in a table.
   pointed?: boolean;
   onPoint?: (entry: ScheduleEntry | null) => void;
+  // A routine's entry is a button that asks for it to be skipped.
+  onSkip?: OnSkip;
 }
 
 // Drawn again only when its props change: pointing at something redraws
 // the entries it picks out or lets go of, not all of them.
-const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, onPoint }: EntryProps) {
+const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, onPoint, onSkip }: EntryProps) {
   // A block can reach past the hours shown; only what is inside them is drawn.
   const shown = clip(segment, range);
   if (!shown) return null;
@@ -634,6 +656,11 @@ const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, 
     layout?.inline && "inline",
     pointed && "pointed",
   ].filter(Boolean);
+  // Offered the day the routine starts on, the same on both days of one
+  // running past midnight.
+  const routineId = entry.type !== "task" && entry.type !== "time_block" ? entry.id : null;
+  const skip =
+    onSkip && typeof routineId === "number" ? () => onSkip({ id: routineId, name: entry.name }, dayOf(entry.start)) : null;
 
   return (
     <div
@@ -645,8 +672,19 @@ const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, 
         width: `${100 / segment.lanes}%`,
         "--name-lines": layout?.lines ?? 1,
       } as CSSProperties}
-      title={`${KINDS[entry.type]}: ${id}${name}${session}\n${times}`}
+      title={`${KINDS[entry.type]}: ${id}${name}${session}\n${times}${skip ? "\nClick to skip" : ""}`}
       data-key={keyOf(segment)}
+      {...(skip && {
+        role: "button",
+        tabIndex: 0,
+        "aria-haspopup": "dialog" as const,
+        onClick: skip,
+        onKeyDown: (event: KeyboardEvent) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          skip();
+        },
+      })}
       onMouseEnter={onPoint && (() => onPoint(entry))}
       onMouseLeave={onPoint && (() => onPoint(null))}
     >

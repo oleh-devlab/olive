@@ -1545,6 +1545,19 @@ dialog .settings-notice p {
   box-shadow: 0 0 0 2px var(--kind);
 }
 
+/* A routine's entry asks for it to be skipped when clicked. The focus ring
+   is an outline, which moves nothing the calendar measures; above the veil
+   and the entries beside it, so it is seen whole. */
+.entry[role="button"] {
+  cursor: pointer;
+}
+
+.entry[role="button"]:focus-visible {
+  z-index: 2;
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 /* The legend's sample of each kind; the kinds below colour it like an entry. */
 .swatch {
   width: 14px;

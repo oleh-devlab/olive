@@ -26,6 +26,7 @@ export interface StoredRoutine {
   time: string | null;
   deadline_time: string | null;
   weekdays?: number[] | null;
+  resume_after?: string | null;
 }
 
 export interface StoredBlock {
