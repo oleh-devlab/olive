@@ -2,16 +2,20 @@ from disnake.ext import commands
 
 from core import cache
 from core.channel_loop import PersonalChannelLoopCog
-from modules.schedule_provider import channels_registry
+from modules.schedule_engine import timer_due
+from modules.schedule_provider import ScheduleProvider, channels_registry
 
 
 class ScheduleMessageLoop(PersonalChannelLoopCog):
     """
-    Recomputes every user's schedule on a slow tick.
+    Solves each user's schedule again when their timer comes round.
 
     Unlike the inflation report, a schedule goes stale on its own: time passes,
-    deadlines approach and routines roll over, so this loop is the main way the
-    message stays current rather than a safety net.
+    deadlines approach and routines roll over. Each user sets whether their
+    schedule is solved again on a timer and how often (`ScheduleProvider.
+    recalculation_settings`), so the loop only looks, every shortest timer a
+    user may set, at whose has come round (`timer_due`) -- the first look,
+    as the bot starts, finding every one that is on.
     """
 
     registry = channels_registry
@@ -20,26 +24,28 @@ class ScheduleMessageLoop(PersonalChannelLoopCog):
     # only that time has passed, and so has to force a new solve where a data
     # change can be answered from the last one when nothing actually changed.
     update_event = "schedule_tick"
-    interval_setting = "schedule_loop_update_seconds"
-    default_interval = 600
+    interval_setting = "schedule_min_recalculate_seconds"
+    default_interval = 60
 
     async def prepare(self):
         """Map the tasks channels to their owners, for the cogs listening there."""
         for user_id, tasks_channel_id in self.registry.iter_management_channels():
             cache.tasks_channels[tasks_channel_id] = user_id
 
+    def due(self, owner_id: int) -> bool:
+        return timer_due(owner_id)
 
-def update_interval(bot: commands.Bot) -> float | None:
-    """How often the loop solves every schedule again, off the running loop itself.
 
-    None while it is not loaded: then nothing solves again on its own, whatever
-    `settings` says.
+def update_interval(bot: commands.Bot, user_id: int) -> float | None:
+    """How often the user's schedule is solved again on its own, in seconds.
+
+    None when it is not: their timer is off, or the loop is not loaded --
+    then nothing solves again on its own, whatever they set.
     """
-    cog = bot.get_cog(ScheduleMessageLoop.__cog_name__)
-    if cog is None:
+    if bot.get_cog(ScheduleMessageLoop.__cog_name__) is None:
         return None
-    loop = cog.main_loop
-    return (loop.hours or 0) * 3600 + (loop.minutes or 0) * 60 + (loop.seconds or 0)
+    chosen = ScheduleProvider().recalculation_settings(user_id)
+    return float(chosen["recalculate_every_seconds"]) if chosen["recalculate_on_timer"] else None
 
 
 def setup(bot: commands.Bot) -> None:

@@ -243,3 +243,94 @@ test("a switch is named by its label alone, its hint what describes it", async (
   await section(page, "Page");
   await expect(settings(page).getByRole("switch", { name: "Timer panel", exact: true })).toHaveAccessibleDescription(/Beside the calendar/);
 });
+
+test.describe("when the schedule is recalculated", () => {
+  const stored = (page: Page) =>
+    page.evaluate(() => fetch("/api/settings").then((answer) => answer.json())) as Promise<{
+      recalculation: { recalculate_on_change: boolean; recalculate_on_timer: boolean; recalculate_every_seconds: number };
+    }>;
+  const recalculate = (page: Page) => page.getByRole("button", { name: "Recalculate" });
+
+  test("is kept on the server, by the rules Discord's command keeps", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    const afterChanges = settings(page).getByRole("switch", { name: "After changes" });
+    const onTimer = settings(page).getByRole("switch", { name: "On a timer" });
+    const every = settings(page).getByRole("spinbutton", { name: "Every" });
+    // What a user who chose nothing has: the timer, and nothing after changes.
+    await expect(afterChanges).not.toBeChecked();
+    await expect(onTimer).toBeChecked();
+    await expect(every).toHaveValue("600");
+
+    const schedule = page.waitForRequest((request) => request.url().endsWith("/api/schedule") && request.method() === "GET");
+    await afterChanges.check();
+    await expect(settings(page).getByRole("status")).toContainText("Recalculating after changes set to on.");
+    await schedule;
+    expect((await stored(page)).recalculation.recalculate_on_change).toBe(true);
+
+    await every.fill("59");
+    await every.blur();
+    await expect(settings(page).getByRole("alert")).toContainText("every 60 to 86400 seconds");
+    await expect(every).toHaveValue("600");
+
+    await every.fill("900");
+    await every.press("Enter");
+    await expect(settings(page).getByRole("status")).toContainText("The timer set to 900 s.");
+    expect((await stored(page)).recalculation.recalculate_every_seconds).toBe(900);
+
+    await settings(page).getByRole("status").getByRole("button", { name: "Undo" }).click();
+    await expect(settings(page).getByRole("status")).toContainText("The timer is back to 600 s.");
+    await expect(every).toHaveValue("600");
+  });
+
+  test("off after changes, a change leaves the schedule marked until it is recalculated", async ({ page }) => {
+    await open(page);
+    await expect(recalculate(page)).not.toHaveClass(/stale/);
+
+    await addTask(page, "Report", 30);
+    await expect(page.locator("header.bar")).toContainText("your data changed since");
+    await expect(recalculate(page)).toHaveClass(/stale/);
+
+    await recalculate(page).click();
+    await expect(page.locator("header.bar")).not.toContainText("your data changed since");
+    await expect(recalculate(page)).not.toHaveClass(/stale/);
+  });
+
+  test("on after changes, a change is recalculated with nothing to press", async ({ page }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    await settings(page).getByRole("switch", { name: "After changes" }).check();
+    await expect(settings(page).getByRole("status")).toContainText("set to on");
+    await page.keyboard.press("Escape");
+
+    const read = page.waitForResponse((answer) => answer.url().endsWith("/api/schedule") && answer.request().method() === "GET");
+    await addTask(page, "Report", 30);
+    await read;
+    await expect(page.locator("header.bar")).not.toContainText("your data changed since");
+    await expect(recalculate(page)).not.toHaveClass(/stale/);
+  });
+
+  test("off on a timer, a schedule not calculated since the start says how to calculate it", async ({ page }) => {
+    await open(page);
+    await page.evaluate(() =>
+      fetch("/api/settings/recalculation", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: '{"recalculate_on_timer": false}',
+      }),
+    );
+    // As the bot would after a restart: no schedule calculated, and its timer off.
+    await page.request.post("/__test__/restart");
+    await page.reload();
+
+    await expect(page.locator("header.bar")).toContainText("Not calculated since the bot started");
+    await expect(page.locator(".calendar-empty")).toContainText("Press Recalculate to calculate it.");
+    await expect(recalculate(page)).toHaveClass(/stale/);
+
+    await recalculate(page).click();
+    await expect(page.locator("header.bar")).not.toContainText("Not calculated");
+    await expect(page.locator(".calendar-empty")).toContainText("Nothing is planned");
+  });
+});

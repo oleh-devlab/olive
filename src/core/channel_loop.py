@@ -51,9 +51,15 @@ class PersonalChannelLoopCog(commands.Cog):
     # The interval here is a placeholder — `__init__` overrides it per instance.
     @tasks.loop(seconds=3600)
     async def main_loop(self):
-        for _, channel_id in self.registry.iter_display_channels():
+        for owner_id, channel_id in self.registry.iter_display_channels():
+            if not self.due(owner_id):
+                continue
             self.bot.dispatch(self.update_event, channel_id)
             await asyncio.sleep(self.dispatch_pause)
+
+    def due(self, owner_id: int) -> bool:
+        """Whether this tick is one for this owner: every tick is, unless a module says otherwise."""
+        return True
 
     async def prepare(self):
         """Hook for whatever a module needs done before the first dispatch."""

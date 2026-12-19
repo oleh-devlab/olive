@@ -21,6 +21,7 @@ import {
 import { createPointer } from "./pointing";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Choice, SettingsDialog, Switch } from "./SettingsDialog";
+import { RecalculationSettings } from "./RecalculationSettings";
 import { SolverSettings } from "./SolverSettings";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
@@ -641,9 +642,9 @@ export default function App({ loginError }: { loginError?: string }) {
               <div id="tab-tasks" role="tabpanel" hidden={tab !== "tasks"}>
                 <div className="hint-row">
                   <p className="muted hint">
-                    The schedule above and the one in Discord are recalculated as soon as you save. Duration is the
-                    time still left; leave Session empty to keep a task in one piece, and Min. empty to let the bot
-                    choose.{withFolders && " Drag a task by its number onto a folder to move it there."}
+                    With After changes on in the settings, the schedule above and the one in Discord are recalculated
+                    as you save. Duration is the time still left; leave Session empty to keep a task in one piece, and
+                    Min. empty to let the bot choose.{withFolders && " Drag a task by its number onto a folder to move it there."}
                   </p>
                   {(tasks.length > 0 || withFolders) && (
                     <SearchField
@@ -796,6 +797,14 @@ export default function App({ loginError }: { loginError?: string }) {
               title: "Solver",
               kept: "Kept with your schedule, for every page and the bot alike: the same as /schedule_channel settings in Discord.",
               content: <SolverSettings open={settingsOpen} onChange={dataChanged} notify={notify} fail={fail} />,
+            },
+            {
+              id: "recalculation",
+              title: "Recalculation",
+              kept: "When the schedule is worked out again without Recalculate being pressed. Kept with your schedule, for every page and the bot alike: the same as /schedule_channel recalculation in Discord.",
+              content: (
+                <RecalculationSettings open={settingsOpen} onChange={dataChanged} notify={notify} fail={fail} />
+              ),
             },
             {
               id: "page",

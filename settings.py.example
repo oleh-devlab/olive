@@ -88,7 +88,15 @@ schedule_default_priority = 1
 schedule_default_max_chunk_min = 45
 schedule_default_break_min = 15
 schedule_compute_workers = 1
-schedule_loop_update_seconds = 600
+# When a schedule is solved again on its own is each user's to set (/schedule_channel
+# recalculation, or the page's settings); these are what a user who has not set it gets.
+schedule_default_recalculate_on_change = False  # as soon as their data or solver settings change
+schedule_default_recalculate_on_timer = True    # when the bot starts, and every so many seconds after
+schedule_loop_update_seconds = 600              # how many: the timer of a user who has not set one
+# The shortest and longest timer a user may set. The loop looks this often for timers
+# that came round, so a timer may run up to this much late.
+schedule_min_recalculate_seconds = 60
+schedule_max_recalculate_seconds = 86400
 schedule_max_planning_days = 60
 schedule_max_compute_timeout = 15.0
 schedule_default_packer_timeout = 3.0

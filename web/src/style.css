@@ -1383,6 +1383,12 @@ dialog .settings-notice p {
   margin-left: auto;
 }
 
+/* The schedule shown is not what the data now holds, or none was worked out:
+   the way to bring it up to date stands out, in the warning's colour. */
+.schedule-solve button.stale {
+  box-shadow: 0 0 0 2px var(--warn);
+}
+
 .calendar-notes .calendar-legend {
   flex-wrap: nowrap;
   margin-left: auto;

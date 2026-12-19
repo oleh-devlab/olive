@@ -24,7 +24,8 @@ are kept in the user's order, which every page they open shows.
 
 The schedule itself is read, never written: it is the engine's last solve, the
 same one the Discord message shows, and a new solve only when the data has
-changed since -- or when the reader asks for one, because time has moved on.
+changed since and the user has it recalculated after changes -- or when the
+reader asks for one, because time has moved on.
 """
 
 import contextlib
@@ -62,6 +63,7 @@ from modules.schedule_provider import (
     max_tasks_per_user,
     max_timeblocks_per_user,
     read_fields,
+    recalculation_limits,
     routine_to_dict,
     solver_setting_limits,
     task_to_dict,
@@ -151,11 +153,13 @@ def schedule_to_json(schedule: SolvedSchedule, update_seconds: float | None = No
     """A solve as the page draws it: what goes where and when, and what did not fit.
 
     Along with it, how often the bot solves again on its own -- the Discord
-    message says so above the schedule, and so does the page.
+    message says so above the schedule, and so does the page -- and whether
+    the user's data changed after it, with nothing solving it again.
     """
     return {
         "computed_at": schedule.computed_at.isoformat(timespec="seconds") if schedule.computed_at else None,
         "status": schedule.status,
+        "outdated": schedule.outdated,
         "solve_time": round(schedule.solve_time, 3),
         "planning_days": schedule.planning_days,
         "items": [
@@ -231,7 +235,7 @@ class ScheduleWebApp:
         on_change: Callable[[int], None],
         static_dir: Path | None = None,
         get_schedule: Callable[..., Awaitable[SolvedSchedule]] | None = None,
-        update_interval: Callable[[], float | None] = lambda: None,
+        update_interval: Callable[[int], float | None] = lambda user_id: None,
     ):
         self.provider = provider
         self.oauth = oauth
@@ -243,8 +247,8 @@ class ScheduleWebApp:
         self.on_change = on_change
         self.static_dir = static_dir or STATIC_DIR
         self.get_schedule = get_schedule or get_solved_schedule
-        # How often the bot solves again on its own, in seconds, asked each time
-        # rather than kept: None while nothing does.
+        # How often the bot solves a user's schedule again on its own, in
+        # seconds, asked each time rather than kept: None while nothing does.
         self.update_interval = update_interval
 
         # Keyed by the path each kind is served under.
@@ -267,6 +271,7 @@ class ScheduleWebApp:
             web.post("/api/schedule/recalculate", self.recalculate_schedule),
             web.get("/api/settings", self.get_settings),
             web.put("/api/settings/solver", self.set_solver_settings),
+            web.put("/api/settings/recalculation", self.set_recalculation_settings),
             web.get("/api/tasks", self.list_tasks),
             web.get("/api/routines", self.list_routines),
             web.get("/api/time-blocks", self.list_time_blocks),
@@ -449,9 +454,17 @@ class ScheduleWebApp:
         return web.json_response({"id": str(user_id), "name": session.get("name", "")})
 
     async def get_settings(self, request: web.Request) -> web.Response:
-        """The user's settings: the solver's, each as set or at its default, and what each may be."""
+        """The user's settings, each as set or at its default, and what each may be:
+        the solver's, and when their schedule is solved again on its own."""
         user_id = self._user_id(request)
-        return web.json_response({"solver": self.provider.solver_settings(user_id), "limits": solver_setting_limits()})
+        return web.json_response(
+            {
+                "solver": self.provider.solver_settings(user_id),
+                "limits": solver_setting_limits(),
+                "recalculation": self.provider.recalculation_settings(user_id),
+                "recalculation_limits": recalculation_limits(),
+            }
+        )
 
     async def set_solver_settings(self, request: web.Request) -> web.Response:
         """Some of the solver's settings, by name: kept to the provider's rules, as `/schedule_channel settings` is.
@@ -467,10 +480,26 @@ class ScheduleWebApp:
         self._changed(user_id)
         return web.json_response({"solver": self.provider.solver_settings(user_id)})
 
-    async def schedule(self, request: web.Request) -> web.Response:
-        """The last solve, or a new one if the data has changed since: cheap whenever nothing has."""
+    async def set_recalculation_settings(self, request: web.Request) -> web.Response:
+        """Some of when the schedule is solved again on its own, by name, kept to the provider's rules.
+
+        None of them is anything a solve reads, but the Discord message is
+        told even so: it says how often it is solved again, and one turned on
+        may solve it now. Answers with them as they are now.
+        """
         user_id = self._user_id(request)
-        return web.json_response(schedule_to_json(await self._solved(user_id, force=False), self.update_interval()))
+        body = await self._json_body(request)
+        with _as_http_errors():
+            if not self.provider.update_recalculation_settings(user_id, _object(body)):
+                raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
+        self._changed(user_id)
+        return web.json_response({"recalculation": self.provider.recalculation_settings(user_id)})
+
+    async def schedule(self, request: web.Request) -> web.Response:
+        """The last solve, or a new one if the data has changed since and the user has it recalculated after changes."""
+        user_id = self._user_id(request)
+        schedule = await self._solved(user_id, force=False)
+        return web.json_response(schedule_to_json(schedule, self.update_interval(user_id)))
 
     async def recalculate_schedule(self, request: web.Request) -> web.Response:
         """A new solve whatever the data, for a schedule that starts now rather than at the last one."""
@@ -480,7 +509,7 @@ class ScheduleWebApp:
         # The Discord message redraws from the solve just made: the engine keeps
         # it, and nothing has changed since, so that costs no second solve.
         self._changed(user_id)
-        return web.json_response(schedule_to_json(schedule, self.update_interval()))
+        return web.json_response(schedule_to_json(schedule, self.update_interval(user_id)))
 
     async def _solved(self, user_id: int, force: bool) -> SolvedSchedule:
         try:

@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 # Setup path so we can import from src
@@ -25,11 +26,14 @@ sys.path.insert(0, str(src_root))
 # Stubbed here rather than relying on another test module having done it first.
 sys.modules.setdefault("settings", types.ModuleType("settings"))
 
+import settings  # noqa: E402
+
 import modules.schedule_engine as engine  # noqa: E402
 from database.migrations import MigrationRunner  # noqa: E402
 from modules import schedule_provider, schedule_stats  # noqa: E402
 from modules.schedule_engine import format_skipped_routines, items_from_result  # noqa: E402
-from modules.schedule_models import SolvedSchedule  # noqa: E402
+from core.time_utils import tz  # noqa: E402
+from modules.schedule_models import NOT_CALCULATED, SolvedSchedule  # noqa: E402
 from tests.test_schedule_stats import FakeDatabase  # noqa: E402
 
 
@@ -187,6 +191,20 @@ class TestFormatSkippedRoutines(unittest.TestCase):
         self.assertEqual(format_skipped_routines([]), [])
 
 
+def keep_choices_apart(test: unittest.TestCase, choices: dict[int, dict]):
+    """Point the channel registry -- where what each user chose is kept, beside their
+    channel -- at a temporary file holding these. Its path was fixed when the
+    provider was imported, and would otherwise be the repository's own `data/`."""
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    patcher = mock.patch.object(schedule_provider.channels_registry, "path", Path(directory.name) / "channels.json")
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    schedule_provider.channels_registry.save(
+        {str(user): {"channel_id": index, **chosen} for index, (user, chosen) in enumerate(choices.items(), start=1)}
+    )
+
+
 def forget_every_solve(test: unittest.TestCase):
     """Start the test with no solve kept, none running and no data written."""
     for state in (engine._last_solves, engine._running, schedule_provider._revisions):
@@ -205,6 +223,7 @@ class TestTheRecordingHook(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         forget_every_solve(self)
+        keep_choices_apart(self, {})
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -296,11 +315,14 @@ class FakeSolver:
             raise AssertionError("The solve never started.")
 
 
-class TestTheLastSolve(unittest.IsolatedAsyncioTestCase):
-    """A schedule is solved again when the data or the clock calls for it, and only then."""
+class SolveTestCase(unittest.IsolatedAsyncioTestCase):
+    """The engine over a stand-in solver, a temporary data directory and these users' choices."""
+
+    choices: ClassVar[dict[int, dict]] = {}
 
     async def asyncSetUp(self):
         forget_every_solve(self)
+        keep_choices_apart(self, self.choices)
 
         self.solver = FakeSolver()
         self.patch(engine, "_solve_sync", self.solver)
@@ -324,6 +346,16 @@ class TestTheLastSolve(unittest.IsolatedAsyncioTestCase):
     def write(self, user_id: int = USER):
         """Change the user's data the way every caller does: through the provider."""
         self.provider.add_task(user_id, {"name": "Read", "duration": datetime.timedelta(minutes=30)})
+
+
+class TestTheLastSolve(SolveTestCase):
+    """A schedule is solved again when the data or the clock calls for it, and only then:
+    for users who have it recalculated after changes, which is what the data calling for it means."""
+
+    choices: ClassVar[dict[int, dict]] = {
+        USER: {"recalculate_on_change": True},
+        OTHER_USER: {"recalculate_on_change": True},
+    }
 
     async def test_unchanged_data_is_answered_from_the_last_solve(self):
         first = await engine.get_solved_schedule(USER)
@@ -516,6 +548,143 @@ class TestTheLastSolve(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self.solver.calls, 1)
         self.assertTrue(all(isinstance(result, TimeoutError) for result in results))
+
+
+class TestNotRecalculatedAfterChanges(SolveTestCase):
+    """A user who has their schedule recalculated only when they ask, or on its timer -- as a user who chose nothing does."""
+
+    choices: ClassVar[dict[int, dict]] = {USER: {}, OTHER_USER: {}}
+
+    def choose(self, **chosen):
+        self.assertTrue(self.provider.update_recalculation_settings(USER, chosen))
+
+    async def test_a_change_is_shown_over_the_last_solve_marked_out_of_date(self):
+        first = await engine.get_solved_schedule(USER)
+        self.write()
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 1)
+        self.assertEqual(schedule.status, "solve 1")
+        self.assertTrue(schedule.outdated)
+        self.assertFalse(first.outdated)
+
+    async def test_a_change_of_the_solver_settings_is_a_change_too(self):
+        await engine.get_solved_schedule(USER)
+        self.provider.update_schedule_settings(USER, {"planning_days": 21})
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 1)
+        self.assertTrue(schedule.outdated)
+
+    async def test_a_solve_asked_for_after_a_change_is_new_and_current(self):
+        await engine.get_solved_schedule(USER)
+        self.write()
+
+        asked = await engine.get_solved_schedule(USER, force=True)
+        after = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 2)
+        self.assertEqual((asked.status, asked.outdated), ("solve 2", False))
+        self.assertIs(after, asked)
+
+    async def test_a_solve_asked_for_and_stopped_by_a_change_is_made_again_over_it(self):
+        await engine.get_solved_schedule(USER)
+        self.solver.hold()
+        caller = asyncio.create_task(engine.get_solved_schedule(USER, force=True))
+        while self.solver.calls < 2:
+            await asyncio.sleep(0.01)
+
+        self.write()
+        while self.solver.calls < 3:
+            await asyncio.sleep(0.01)
+        self.solver.let_go()
+        schedule = await caller
+
+        self.assertEqual(self.solver.stopped, 1)
+        self.assertEqual((schedule.status, schedule.outdated), ("solve 3", False))
+
+    async def test_turned_on_after_a_change_the_next_read_solves_it(self):
+        await engine.get_solved_schedule(USER)
+        self.write()
+        self.assertTrue((await engine.get_solved_schedule(USER)).outdated)
+
+        self.choose(recalculate_on_change=True)
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual((schedule.status, schedule.outdated), ("solve 2", False))
+
+    async def test_without_a_timer_nothing_solves_it_unasked_once_the_bot_has_started(self):
+        self.choose(recalculate_on_timer=False)
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(self.solver.calls, 0)
+        self.assertEqual((schedule.status, schedule.planning_days, schedule.items), (NOT_CALCULATED, 14, []))
+        self.assertNotIn(USER, engine._last_solves)
+
+    async def test_without_a_timer_a_change_since_the_start_is_still_not_solved_unasked(self):
+        self.choose(recalculate_on_timer=False)
+        self.write()
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual((self.solver.calls, schedule.status), (0, NOT_CALCULATED))
+
+    async def test_without_a_timer_a_change_since_the_start_is_solved_if_changes_are(self):
+        self.choose(recalculate_on_timer=False, recalculate_on_change=True)
+        self.assertEqual((await engine.get_solved_schedule(USER)).status, NOT_CALCULATED)
+        self.write()
+
+        schedule = await engine.get_solved_schedule(USER)
+
+        self.assertEqual(schedule.status, "solve 1")
+
+    async def test_without_a_timer_one_asked_for_is_solved(self):
+        self.choose(recalculate_on_timer=False)
+
+        schedule = await engine.get_solved_schedule(USER, force=True)
+
+        self.assertEqual(schedule.status, "solve 1")
+        self.assertIs(await engine.get_solved_schedule(USER), schedule)
+
+
+class TestTheTimer(SolveTestCase):
+    """When the loop solves a user's schedule anew: their timer, counted from their last solve."""
+
+    choices: ClassVar[dict[int, dict]] = {
+        USER: {"recalculate_every_seconds": 600},
+        OTHER_USER: {"recalculate_on_timer": False},
+    }
+
+    def kept(self, solved_at: datetime.datetime):
+        engine._last_solves[USER] = engine._Solve(SolvedSchedule(computed_at=solved_at), 0)
+
+    def test_a_timer_turned_off_never_comes_round(self):
+        self.assertFalse(engine.timer_due(OTHER_USER))
+
+    def test_with_nothing_solved_yet_it_comes_round_at_once_as_the_bot_starts(self):
+        self.assertTrue(engine.timer_due(USER))
+
+    def test_a_solve_the_start_already_set_going_is_that_first_round(self):
+        engine._running[USER] = mock.Mock()
+        self.assertFalse(engine.timer_due(USER))
+
+    def test_it_comes_round_once_the_time_set_has_passed_since_the_last_solve(self):
+        now = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=tz)
+        self.kept(now - datetime.timedelta(seconds=599))
+        self.assertFalse(engine.timer_due(USER, now))
+
+        self.kept(now - datetime.timedelta(seconds=600))
+        self.assertTrue(engine.timer_due(USER, now))
+
+    def test_a_timer_kept_from_before_the_operator_moved_its_limits_is_read_within_them(self):
+        now = datetime.datetime(2026, 12, 19, 12, 0, tzinfo=tz)
+        self.kept(now - datetime.timedelta(seconds=120))
+        with mock.patch.object(settings, "schedule_min_recalculate_seconds", 900, create=True):
+            self.assertFalse(engine.timer_due(USER, now + datetime.timedelta(seconds=600)))
+            self.assertTrue(engine.timer_due(USER, now + datetime.timedelta(seconds=780)))
 
 
 if __name__ == "__main__":

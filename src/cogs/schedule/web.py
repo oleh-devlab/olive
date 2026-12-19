@@ -72,7 +72,7 @@ class ScheduleWebServer(commands.Cog):
             base_url=base_url,
             is_allowed=has_schedule_channel,
             on_change=self.redraw_schedule,
-            update_interval=lambda: update_interval(self.bot),
+            update_interval=lambda user_id: update_interval(self.bot, user_id),
         ).make_app()
 
         host = getattr(settings, "schedule_web_host", "127.0.0.1")

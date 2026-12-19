@@ -12,7 +12,7 @@ from core.paged_message import Page, PageSource, PaginationView, blank_buttons, 
 from core.time_utils import tz
 from core.utils import get_phrases
 from modules.schedule_engine import get_solved_schedule
-from modules.schedule_models import SolvedSchedule
+from modules.schedule_models import NOT_CALCULATED, SolvedSchedule
 from modules.schedule_pagination import (
     MESSAGE_LIMIT,
     SchedulePage,
@@ -47,6 +47,11 @@ DEFAULT_PAGE_FORMAT = (
 NO_ITEMS_TEXT = (
     "You don't have any tasks or routines yet. " "Use `/task add` or `/routine add_flexible` to add your first items."
 )
+NOT_CALCULATED_TEXT = (
+    "Your schedule has not been calculated since the bot started: it is not recalculated on a timer. "
+    "Press Refresh below to calculate it."
+)
+OUTDATED_NOTE = "\n**Your data changed after this calculation.** Press Refresh below to recalculate."
 
 
 class SchedulePageSource(PageSource):
@@ -64,9 +69,9 @@ class SchedulePageSource(PageSource):
     view_prefix = "schedule"
     phrases_section = "schedule"
 
-    def __init__(self, update_interval: Callable[[], float | None] = lambda: None):
-        # How often the schedule is solved again on its own, in seconds, asked
-        # each time a page is drawn: None while nothing does.
+    def __init__(self, update_interval: Callable[[int], float | None] = lambda user_id: None):
+        # How often the user's schedule is solved again on its own, in seconds,
+        # asked each time a page is drawn: None while nothing does.
         self.update_interval = update_interval
 
     def phrases(self, guild_id: int | None) -> dict:
@@ -78,12 +83,19 @@ class SchedulePageSource(PageSource):
 
         # What a page can hold is what Discord's limit leaves once the frame
         # around it is paid for — priced by rendering that frame empty.
-        cost = frame_cost(self._render(phrases, "", 1, 1, schedule), self.header(guild_id))
+        update_seconds = self.update_interval(user_id)
+        cost = frame_cost(self._render(phrases, "", 1, 1, schedule, update_seconds), self.header(guild_id))
         notes = build_notes(schedule.skipped_task_ids, schedule.skipped_routines, cost)
 
         days = group_into_days(schedule.items)
         schedule_pages = paginate_days(days, page_char_limit(cost + len(notes))) or [
-            SchedulePage(content=NO_ITEMS_TEXT)
+            SchedulePage(
+                content=(
+                    phrases.get("not_calculated_text", NOT_CALCULATED_TEXT)
+                    if schedule.status == NOT_CALCULATED
+                    else NO_ITEMS_TEXT
+                )
+            )
         ]
 
         # Every page draws the same number of skip buttons — what the busiest
@@ -93,7 +105,9 @@ class SchedulePageSource(PageSource):
 
         return [
             Page(
-                content=self._render(phrases, schedule_page.content, index + 1, len(schedule_pages), schedule, notes),
+                content=self._render(
+                    phrases, schedule_page.content, index + 1, len(schedule_pages), schedule, update_seconds, notes
+                ),
                 meta={
                     "routine_ids": schedule_page.routine_ids,
                     "date": schedule_page.date,
@@ -110,10 +124,10 @@ class SchedulePageSource(PageSource):
         current_page: int,
         max_pages: int,
         schedule: SolvedSchedule,
+        update_seconds: float | None,
         notes: str = "",
     ) -> str:
         """One page's message text. Called with an empty body to price the frame."""
-        update_seconds = self.update_interval()
 
         # The time the schedule was solved, not shown: a page built from the last
         # solve would otherwise claim to be newer than it is.
@@ -131,6 +145,11 @@ class SchedulePageSource(PageSource):
         )
 
         content += notes
+
+        # Below the rest, where it is read after the schedule it is about: what
+        # is shown is not what the user's data now holds.
+        if schedule.outdated:
+            content += phrases.get("outdated_note", OUTDATED_NOTE)
 
         # Only an over-long frame can get here — the body was measured against
         # it. Discord would refuse the edit outright and leave the channel on a
@@ -194,7 +213,7 @@ class SchedulePageSource(PageSource):
 class ScheduleUI(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.source = SchedulePageSource(update_interval=lambda: update_interval(bot))
+        self.source = SchedulePageSource(update_interval=lambda user_id: update_interval(bot, user_id))
 
     async def cog_load(self):
         # Persistent view: the pager keeps working across restarts. The skip
@@ -253,8 +272,10 @@ class ScheduleUI(commands.Cog):
             await self.send_followup(interaction, "View state not found, wait for update.")
             return
 
-        # The schedule is not recomputed here — the next tick does that. Only the
-        # button that was just used is greyed out, so it cannot be pressed twice.
+        # The button that was just used is greyed out at once, so it cannot be
+        # pressed twice while the message is redrawn as of any change: solved
+        # again if the user's schedule is recalculated after changes, else
+        # marked as out of date.
         for child in current_view.children:
             if getattr(child, "custom_id", None) == custom_id:
                 child.disabled = True
@@ -262,11 +283,11 @@ class ScheduleUI(commands.Cog):
 
         try:
             await interaction.edit_original_response(view=current_view)
-            await interaction.followup.send(
-                f"Routine {routine_id} skipped. The schedule will recalculate shortly.", ephemeral=True
-            )
+            await interaction.followup.send(f"Routine {routine_id} skipped.", ephemeral=True)
         except Exception as e:
             logger.debug("Failed to update message after skipping a routine: %s", e)
+
+        self.bot.dispatch("schedule_update", interaction.channel_id)
 
     async def send_followup(self, interaction: disnake.MessageInteraction, text: str):
         try:

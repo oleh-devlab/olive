@@ -10,6 +10,7 @@ re-exports the scheduler, so `ortools` comes with them -- and, through
 `core.personal_channels`, `disnake`. This suite needs all three present.
 """
 
+import dataclasses
 import datetime
 import json
 import sys
@@ -120,7 +121,7 @@ class WebTestCase(unittest.IsolatedAsyncioTestCase):
             on_change=self.redrawn.append,
             static_dir=stand_in_page(Path(tmp.name) / "page"),
             get_schedule=self.solve,
-            update_interval=lambda: 600.0,
+            update_interval=lambda user_id: 600.0,
         ).make_app()
 
         self.client = TestClient(TestServer(app))
@@ -623,6 +624,7 @@ class TestSchedule(SignedInTestCase):
             {
                 "computed_at": f"2026-10-20T08:55:12{offset}",
                 "status": "OPTIMAL",
+                "outdated": False,
                 "solve_time": 0.512,
                 "planning_days": 14,
                 "items": [
@@ -650,6 +652,14 @@ class TestSchedule(SignedInTestCase):
                 "update_seconds": 600.0,
             },
         )
+
+    async def test_a_solve_the_data_moved_on_from_says_so(self):
+        self.solve.return_value = dataclasses.replace(self.solved(), outdated=True)
+
+        body = await (await self.client.get("/api/schedule")).json()
+
+        self.assertIs(body["outdated"], True)
+        self.assertEqual(len(body["items"]), 2)
 
     async def test_nothing_to_schedule_is_an_empty_schedule_not_an_error(self):
         self.solve.return_value = SolvedSchedule(planning_days=14, status="NO_DATA")
@@ -1295,6 +1305,57 @@ class TestSettings(SignedInTestCase):
     async def test_one_without_a_schedule_channel_has_nothing_to_set(self):
         schedule_provider.channels_registry.save({})
         response = await self.client.put("/api/settings/solver", json={"planning_days": 21})
+        self.assertEqual(response.status, 404, await response.text())
+
+    async def test_when_it_is_recalculated_is_read_with_what_the_timer_may_be(self):
+        body = await (await self.client.get("/api/settings")).json()
+        self.assertEqual(
+            body["recalculation"],
+            {"recalculate_on_change": False, "recalculate_on_timer": True, "recalculate_every_seconds": 600},
+        )
+        self.assertEqual(body["recalculation_limits"], {"recalculate_every_seconds": {"min": 60, "max": 86400}})
+
+    async def test_when_it_is_recalculated_is_kept_without_making_the_last_solve_stale(self):
+        self.redrawn.clear()
+        revision = schedule_provider.data_revision(USER)
+        response = await self.client.put(
+            "/api/settings/recalculation",
+            json={"recalculate_on_change": True, "recalculate_on_timer": False, "recalculate_every_seconds": 900},
+        )
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(
+            (await response.json())["recalculation"],
+            {"recalculate_on_change": True, "recalculate_on_timer": False, "recalculate_every_seconds": 900},
+        )
+        self.assertEqual(self.provider.recalculation_settings(USER)["recalculate_every_seconds"], 900)
+        # Nothing a solve reads changed; the message is told all the same, as it says how often it updates.
+        self.assertEqual(schedule_provider.data_revision(USER), revision)
+        self.assertEqual(self.redrawn, [USER])
+
+    async def test_when_it_is_recalculated_refuses_what_it_may_not_be(self):
+        for body in (
+            {"recalculate_on_change": 1},
+            {"recalculate_on_timer": "yes"},
+            {"recalculate_every_seconds": 59},
+            {"recalculate_every_seconds": 86401},
+            {"recalculate_every_seconds": 90.5},
+            {"recalculate_every_seconds": True},
+            {"recalculate_on_change": True, "nope": 1},
+            {},
+            [],
+        ):
+            with self.subTest(body=body):
+                response = await self.client.put("/api/settings/recalculation", json=body)
+                self.assertEqual(response.status, 400, await response.text())
+                self.assertIn("error", await response.json())
+        self.assertEqual(
+            self.provider.recalculation_settings(USER),
+            {"recalculate_on_change": False, "recalculate_on_timer": True, "recalculate_every_seconds": 600},
+        )
+
+    async def test_when_it_is_recalculated_has_nothing_to_set_without_a_schedule_channel(self):
+        schedule_provider.channels_registry.save({})
+        response = await self.client.put("/api/settings/recalculation", json={"recalculate_on_change": True})
         self.assertEqual(response.status, 404, await response.text())
 
     async def test_a_number_no_float_holds_is_refused_not_a_server_error(self):

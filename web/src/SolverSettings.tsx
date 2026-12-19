@@ -1,21 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-
-import { ApiError, api } from "./api";
 import { Choice, NumberSetting } from "./SettingsDialog";
+import { SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
 
 // The solver's settings, as `/schedule_channel settings` sets them in Discord:
 // kept on the server beside the user's channel, by the same rules there and
 // here (the provider's), so every page and the bot use the same. Each change
-// is a new solve, which the calendar is told of; what was changed can be put
-// back from the line under them.
-//
-// Changes are written one after another, in the order they were made -- a
-// second sent before the first is answered could be answered first, and the
-// page would show what the server no longer holds. What is said of them is
-// said in the window while it is open, and on the page's own line once it is
-// closed: a number left by clicking the close button is saved after the
-// window has gone. A refusal that ends the session goes to the page, which
-// then asks the user to sign in again.
+// is a change of what the schedule is worked out from, which the calendar is
+// told of; what was changed can be put back from the line under them. How
+// they are read, written and said is `useKeptSettings`'.
 
 export interface Solver {
   planning_days: number;
@@ -33,8 +24,6 @@ interface Limits {
   step_minutes: { choices: number[] };
 }
 
-type Notice = { text: string; undo?: () => void };
-
 export function SolverSettings({
   open,
   onChange,
@@ -48,113 +37,18 @@ export function SolverSettings({
   notify: (text: string, undo?: () => void) => void;
   fail: (error: unknown) => void;
 }) {
-  const [solver, setSolver] = useState<Solver | null>(null);
-  const [limits, setLimits] = useState<Limits | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  // What went wrong that no field of its own can say: reading them, or a choice refused.
-  const [problem, setProblem] = useState<string | null>(null);
-  const [reads, setReads] = useState(0);
-  // The last change written, which the next one waits for.
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  // Whether the window is open, for what is answered after a change was sent.
-  const shown = useRef(open);
-  useEffect(() => {
-    shown.current = open;
-  }, [open]);
+  const kept = useKeptSettings<Solver, Limits>({
+    open,
+    key: "solver",
+    limitsKey: "limits",
+    path: "/api/settings/solver",
+    onChange,
+    notify,
+    fail,
+  });
+  const { settings: solver, limits, set, choose } = kept;
 
-  // Read on each opening, and on coming back to the tab with it open: another
-  // tab, or Discord, may have changed them meanwhile.
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    api<{ solver: Solver; limits: Limits }>("GET", "/api/settings").then(
-      (data) => {
-        if (!current) return;
-        setSolver(data.solver);
-        setLimits(data.limits);
-        setProblem(null);
-      },
-      (error) => {
-        if (!current) return;
-        if (endsSession(error)) fail(error);
-        else setProblem(`The settings could not be read: ${messageOf(error)}`);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [open, reads, fail]);
-  useEffect(() => {
-    if (!open) return;
-    const again = () => {
-      if (document.visibilityState === "visible") setReads((count) => count + 1);
-    };
-    document.addEventListener("visibilitychange", again);
-    return () => document.removeEventListener("visibilitychange", again);
-  }, [open]);
-
-  // What the settings are as last answered, for a change written after
-  // another to know what it changed from.
-  const solverNow = useRef<Solver | null>(null);
-  useEffect(() => {
-    solverNow.current = solver;
-  }, [solver]);
-
-  // Says what was done: in the window while it is open, else on the page. One
-  // saying only what an Undo did is said beside an Undo still offered.
-  function say(next: Notice) {
-    if (!shown.current) return notify(next.text, next.undo);
-    setNotice((current) => (!next.undo && current?.undo ? { ...current, text: `${next.text} ${current.text}` } : next));
-  }
-
-  // Sets one, after whatever was set before it is answered. Refused, it
-  // throws, for a number's field to say why under it.
-  function set<K extends keyof Solver>(name: K, value: Solver[K], what: string, undo?: Solver[K]): Promise<void> {
-    const write = queue.current.then(async () => {
-      let answer: { solver: Solver };
-      try {
-        answer = await api<{ solver: Solver }>("PUT", "/api/settings/solver", { [name]: value });
-      } catch (error) {
-        if (endsSession(error)) fail(error);
-        else if (!shown.current) fail(error);
-        throw error;
-      }
-      const was = undo === undefined ? solverNow.current?.[name] : undefined;
-      solverNow.current = answer.solver;
-      setSolver(answer.solver);
-      onChange();
-      if (undo !== undefined) say({ text: `${what} is back to ${answer.solver[name]}.` });
-      else if (was !== undefined && was !== answer.solver[name]) {
-        say({ text: `${what} set to ${answer.solver[name]}.`, undo: () => void putBack(name, was, what) });
-      } else say({ text: `${what} is ${answer.solver[name]}.` });
-    });
-    // The next waits for this one, answered or refused.
-    queue.current = write.catch(() => undefined);
-    return write;
-  }
-
-  function putBack<K extends keyof Solver>(name: K, value: Solver[K], what: string) {
-    setNotice(null);
-    set(name, value, what, value).catch((error) => setProblem(messageOf(error)));
-  }
-
-  function choose<K extends keyof Solver>(name: K, value: Solver[K], what: string) {
-    setProblem(null);
-    set(name, value, what).catch((error) => setProblem(messageOf(error)));
-  }
-
-  if (!solver || !limits) {
-    return problem ? (
-      <p className="setting-error" role="alert">
-        {problem}{" "}
-        <button type="button" className="link" onClick={() => setReads((count) => count + 1)}>
-          Try again
-        </button>
-      </p>
-    ) : (
-      <p className="settings-kept muted">Loading…</p>
-    );
-  }
+  if (!solver || !limits) return <SettingsLoading problem={kept.problem} retry={kept.retry} />;
 
   return (
     <>
@@ -202,30 +96,7 @@ export function SolverSettings({
         options={limits.step_minutes.choices.map((minutes) => ({ value: minutes, label: `${minutes} min` }))}
         onChange={(value) => choose("step_minutes", value, "The time step")}
       />
-      {/* Kept in sight at the bottom of the section however far it is scrolled. */}
-      <div className="settings-notice">
-        {problem && (
-          <p className="setting-error" role="alert">
-            {problem}
-          </p>
-        )}
-        <p role="status" aria-live="polite">
-          {notice?.text}
-          {notice?.undo && (
-            <button type="button" className="link" onClick={notice.undo}>
-              Undo
-            </button>
-          )}
-        </p>
-      </div>
+      <SettingsNotice notice={kept.notice} problem={kept.problem} />
     </>
   );
 }
-
-// A refusal that means the user is signed out or no longer has a schedule
-// channel: the page's to deal with, by asking them to sign in again.
-const endsSession = (error: unknown): boolean =>
-  error instanceof ApiError &&
-  (error.status === 401 || (error.status === 403 && !error.message.startsWith("Cross-origin")));
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

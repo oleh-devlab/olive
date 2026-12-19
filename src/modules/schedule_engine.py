@@ -1,5 +1,6 @@
 import asyncio
 import collections
+import dataclasses
 import datetime
 import inspect
 import threading
@@ -11,7 +12,7 @@ import settings
 
 from core.time_utils import tz
 from modules.automatic_timetable_py.src.scheduler import Scheduler
-from modules.schedule_models import ScheduleItem, SolvedSchedule
+from modules.schedule_models import NOT_CALCULATED, ScheduleItem, SolvedSchedule
 from modules.schedule_provider import ScheduleProvider, data_revision, on_data_change, solver_task
 from modules import schedule_stats
 
@@ -267,37 +268,89 @@ def _join_or_start(client_ID: int) -> asyncio.Future:
     return asyncio.shield(task)
 
 
+def _not_calculated(client_ID: int) -> SolvedSchedule:
+    return SolvedSchedule(planning_days=ScheduleProvider().get_planning_days(client_ID), status=NOT_CALCULATED)
+
+
+def _solves_unasked(client_ID: int, last: _Solve | None) -> bool:
+    """Whether a caller that did not ask for a new solve gets one: what the user chose decides.
+
+    With none kept -- the bot has just started -- the timer is what solves, as
+    its first round; and so does a change since, for a user whose schedule is
+    recalculated after changes. With one kept over data that has changed
+    since, only a user whose schedule is recalculated after changes gets a
+    new one; anyone else is shown the last, marked as out of date.
+    """
+    chosen = ScheduleProvider().recalculation_settings(client_ID)
+    if last is None:
+        return chosen["recalculate_on_timer"] or (chosen["recalculate_on_change"] and data_revision(client_ID) > 0)
+    return chosen["recalculate_on_change"]
+
+
 async def get_solved_schedule(client_ID: int, *, force: bool = False) -> SolvedSchedule:
     """
     The user's schedule: their last solve while their data has not changed
-    since, and a new solve once it has.
+    since, and, once it has, a new solve -- if their schedule is recalculated
+    after changes; else the last one, marked `outdated`. With no solve kept
+    since the bot started, a new one if their schedule is recalculated on a
+    timer, else a schedule `NOT_CALCULATED`.
 
-    `force` asks for a new solve even so, for when it is time rather than the
-    data that has moved on — a schedule starts at the moment it was solved.
-    The loop's tick and the reader's refresh button ask for one. Either way a
-    solve already running for the user is joined rather than doubled.
+    `force` asks for a new solve whatever the user chose: the reader asking
+    for one (the refresh button, Recalculate on the page), or the loop when
+    their timer has come round (`timer_due`) -- a schedule starts at the
+    moment it was solved. Either way a solve already running for the user is
+    joined rather than doubled.
 
-    A write while a solve is running stops it, and the callers waiting on it
-    start the next one over the new data — so a run of edits is answered once,
-    after the last of them, rather than once each.
+    A write while a solve is running stops it. A caller that asked for a
+    solve starts the next one over the new data, and one that did not is
+    answered as above -- so a run of edits is solved once, after the last of
+    them, rather than once each.
     """
-    outdated = 0
+    rounds = 0
     while True:
         last = _last_solves.get(client_ID)
-        if not force and last is not None and last.revision == data_revision(client_ID):
-            return last.schedule
+        if not force:
+            if last is not None and last.revision == data_revision(client_ID):
+                return last.schedule
+            if not _solves_unasked(client_ID, last):
+                if last is None:
+                    return _not_calculated(client_ID)
+                return dataclasses.replace(last.schedule, outdated=True)
 
         solve = await _join_or_start(client_ID)
 
-        # Either way the data changed while that solve was reading it, so any
-        # solve from here on is new enough.
-        force = False
-
+        # A stopped solve is none: the caller that asked for one still has to
+        # be given one.
         if solve is None:
             continue
+
+        # The solve asked for was made: from here on the user's choice decides,
+        # over the data it may have missed.
+        force = False
+
         if solve.revision == data_revision(client_ID):
             return solve.schedule
 
-        outdated += 1
-        if outdated >= MAX_SOLVES_PER_CALL:
+        rounds += 1
+        if rounds >= MAX_SOLVES_PER_CALL:
             return solve.schedule
+
+
+def timer_due(client_ID: int, now: datetime.datetime | None = None) -> bool:
+    """Whether the user's timer has come round: the loop then solves their schedule anew.
+
+    Never for a user whose schedule is not recalculated on a timer. Due at
+    once with no solve kept -- the bot has just started, and this is the
+    timer's first round -- unless one is running, which the start of the
+    bot set going: that is the first round already. Else once the time they
+    set has passed since their last solve, however it came about: a
+    schedule solved when they asked starts the timer over.
+    """
+    chosen = ScheduleProvider().recalculation_settings(client_ID)
+    if not chosen["recalculate_on_timer"]:
+        return False
+    last = _last_solves.get(client_ID)
+    if last is None or last.schedule.computed_at is None:
+        return client_ID not in _running
+    now = now or datetime.datetime.now(tz)
+    return now - last.schedule.computed_at >= datetime.timedelta(seconds=chosen["recalculate_every_seconds"])

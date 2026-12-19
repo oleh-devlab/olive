@@ -31,7 +31,7 @@ import {
 import { formatMinutes } from "./dates";
 import { Alert, ChevronLeft, ChevronRight, Refresh } from "./icons";
 import type { Pointed, Pointer } from "./pointing";
-import type { EntryType, ScheduleEntry, SolvedSchedule, Task } from "./types";
+import { NOT_CALCULATED, type EntryType, type ScheduleEntry, type SolvedSchedule, type Task } from "./types";
 
 const SPANS = [1, 3, 7];
 
@@ -174,6 +174,11 @@ export function Schedule({
   const segments = shown.flatMap((day) => byDay.get(day) ?? []);
   const hours = hourRange(segments);
 
+  // What is shown is not what the user's data now holds, or nothing was
+  // worked out: Recalculate is the way to bring it up to date, and stands out.
+  const notCalculated = schedule.status === NOT_CALCULATED;
+  const stale = schedule.outdated || notCalculated;
+
   const label =
     shown.length === 1
       ? `${weekdayOf(shown[0])} ${shortDate(shown[0])}`
@@ -237,8 +242,14 @@ export function Schedule({
         <div className="schedule-solve">
           <button
             type="button"
-            className="primary"
-            title="Recalculate"
+            className={stale ? "primary stale" : "primary"}
+            title={
+              schedule.outdated
+                ? "Your data changed after this calculation: recalculate"
+                : notCalculated
+                  ? "Not calculated since the bot started: calculate"
+                  : "Recalculate"
+            }
             aria-label={recalculating ? "Calculating…" : "Recalculate"}
             disabled={recalculating}
             onClick={() => void recalculate()}
@@ -262,7 +273,9 @@ export function Schedule({
         />
       ) : (
         <p className="calendar-empty muted">
-          Nothing is planned on {shown.length === 1 ? "this day" : "these days"}.
+          {notCalculated
+            ? "The schedule has not been calculated since the bot started. Press Recalculate to calculate it."
+            : `Nothing is planned on ${shown.length === 1 ? "this day" : "these days"}.`}
         </p>
       )}
 
@@ -702,12 +715,15 @@ const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, 
 // page's header shows (App.tsx): when it was calculated and how long that
 // took, and how the solver ended --
 export function solveFacts(schedule: SolvedSchedule): string {
+  if (schedule.status === NOT_CALCULATED) return "Not calculated since the bot started";
   const facts: string[] = [];
   if (schedule.computed_at) {
     const took = schedule.solve_time > 0 ? ` in ${schedule.solve_time.toFixed(2)} s` : "";
     facts.push(`Calculated ${shortDate(dayOf(schedule.computed_at))} ${schedule.computed_at.slice(11, 16)}${took}`);
   }
   if (schedule.status) facts.push(schedule.status);
+  // Said where when it was calculated is: what is shown is from before.
+  if (schedule.outdated) facts.push("your data changed since");
   return facts.join(" · ");
 }
 

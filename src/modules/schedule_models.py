@@ -130,3 +130,14 @@ class SolvedSchedule:
     # after it was computed, so this rather than the time of showing it is what
     # says how current it is.
     computed_at: datetime.datetime | None = None
+    # The user's data changed after this solve read it, and nothing solved it
+    # again: their schedule is not recalculated after changes, and is shown as
+    # it was until they ask for a new one or its timer comes round.
+    outdated: bool = False
+
+
+# The status of a schedule that has not been solved since the bot started,
+# for a user whose schedule is not recalculated on a timer: none is kept in
+# memory, and nothing solves it until they ask, or change their data with it
+# recalculated after changes.
+NOT_CALCULATED = "NOT_CALCULATED"

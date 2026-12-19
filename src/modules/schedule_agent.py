@@ -89,6 +89,17 @@ TimeBlocks are strict periods of "busy time" when the user is unavailable (e.g.,
     return agent_prompt
 
 
+def redraw_schedule(bot, user_id: int):
+    """Tells the user's schedule message their data changed.
+
+    The message is in their schedule channel, not the tasks channel the agent
+    talks in: an update aimed there finds no message to redraw.
+    """
+    channel_id = ScheduleProvider().get_schedule_channel_id(user_id)
+    if channel_id:
+        bot.dispatch("schedule_update", channel_id)
+
+
 class ConfirmUndoView(disnake.ui.View):
     def __init__(self, bot, user_id: int, backup: dict, provider):
         super().__init__(timeout=60)
@@ -103,7 +114,7 @@ class ConfirmUndoView(disnake.ui.View):
             return await interaction.response.send_message("This isn't your schedule.", ephemeral=True)
 
         self.provider.restore_backup(self.user_id, self.backup)
-        self.bot.dispatch("schedule_update", interaction.channel.id)
+        redraw_schedule(self.bot, self.user_id)
 
         for child in self.children:
             child.disabled = True
@@ -150,7 +161,7 @@ class UndoScheduleView(disnake.ui.View):
             return
 
         self.provider.restore_backup(self.user_id, self.backup_data)
-        self.bot.dispatch("schedule_update", interaction.channel.id)
+        redraw_schedule(self.bot, self.user_id)
 
         button.disabled = True
         button.label = "Canceled"
@@ -361,7 +372,7 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
                 schedule_context_manager.add_function_results(channel_id_str, function_responses)
 
                 if schedule_modified:
-                    bot.dispatch("schedule_update", message.channel.id)
+                    redraw_schedule(bot, user_id)
 
             else:
                 # Reached max iterations
@@ -380,7 +391,7 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
 
         if tools_instance.schedule_modified:
             provider.restore_backup(user_id, backup_data)
-            bot.dispatch("schedule_update", message.channel.id)
+            redraw_schedule(bot, user_id)
             logger.info(
                 "Schedule agent for user %s was cancelled during execution, backup automatically restored.", user_id
             )

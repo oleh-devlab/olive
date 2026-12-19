@@ -25,7 +25,8 @@ if not hasattr(settings, "channels"):
 import cogs.schedule.loop as loop  # noqa: E402
 import cogs.schedule.ui as ui  # noqa: E402
 from core.paged_message import BLANK_LABEL, PaginationView  # noqa: E402
-from modules.schedule_models import ScheduleItem, SolvedSchedule  # noqa: E402
+from modules.schedule_models import NOT_CALCULATED, ScheduleItem, SolvedSchedule  # noqa: E402
+from tests.test_schedule_engine import keep_choices_apart  # noqa: E402
 
 DAY = datetime.date(2026, 8, 26)
 
@@ -49,7 +50,7 @@ def item(kind: str, name: str, day_offset: int, hour: int, item_id: int) -> Sche
 
 async def build(items: list[ScheduleItem], update_seconds: float | None = None, **solved_fields):
     """The pages the cog would publish for this solve."""
-    source = ui.SchedulePageSource(update_interval=lambda: update_seconds)
+    source = ui.SchedulePageSource(update_interval=lambda user_id: update_seconds)
     source.phrases = lambda guild_id: {}
     solved = SolvedSchedule(items=items, solve_time=0.1, planning_days=7, status="OPTIMAL", **solved_fields)
 
@@ -134,7 +135,16 @@ class TestSkipButtons(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
-    """How often the message says it updates is how often the loop really runs."""
+    """How often the message says it updates is how often the user's timer really solves it."""
+
+    def setUp(self):
+        keep_choices_apart(
+            self,
+            {
+                1: {"recalculate_every_seconds": 630},
+                2: {"recalculate_on_timer": False},
+            },
+        )
 
     async def test_the_page_says_how_often_the_loop_solves_again(self):
         _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=600.0)
@@ -144,24 +154,64 @@ class TestAutoUpdates(unittest.IsolatedAsyncioTestCase):
         _, pages = await build([item("task", "Report", 0, 10, 1)], update_seconds=None)
         self.assertIn("Auto-updates every N/A min", pages[0].content)
 
-    def test_the_interval_is_read_off_the_running_loop(self):
+    def test_the_interval_is_the_user_s_own_timer(self):
         bot = mock.Mock()
-        bot.get_cog.return_value = mock.Mock(main_loop=mock.Mock(hours=0, minutes=10, seconds=30))
-        self.assertEqual(loop.update_interval(bot), 630)
+        self.assertEqual(loop.update_interval(bot, 1), 630)
         bot.get_cog.assert_called_with(loop.ScheduleMessageLoop.__cog_name__)
+
+    def test_a_timer_turned_off_solves_nothing_again_on_its_own(self):
+        self.assertIsNone(loop.update_interval(mock.Mock(), 2))
 
     def test_without_the_loop_loaded_nothing_solves_again_on_its_own(self):
         bot = mock.Mock()
         bot.get_cog.return_value = None
-        self.assertIsNone(loop.update_interval(bot))
+        self.assertIsNone(loop.update_interval(bot, 1))
 
-    def test_the_cog_asks_the_loop_each_time_a_page_is_drawn(self):
+    def test_the_cog_asks_each_time_a_page_is_drawn_for_whose_it_is(self):
         bot = mock.Mock()
         bot.get_cog.return_value = None
         source = ui.ScheduleUI(bot).source
-        self.assertIsNone(source.update_interval())
-        bot.get_cog.return_value = mock.Mock(main_loop=mock.Mock(hours=None, minutes=None, seconds=900.0))
-        self.assertEqual(source.update_interval(), 900.0)
+        self.assertIsNone(source.update_interval(1))
+        bot.get_cog.return_value = mock.Mock()
+        self.assertEqual(source.update_interval(1), 630.0)
+        self.assertIsNone(source.update_interval(2))
+
+    async def test_a_page_is_drawn_with_the_interval_of_its_owner(self):
+        source = ui.SchedulePageSource(update_interval=mock.Mock(return_value=None))
+        source.phrases = lambda guild_id: {}
+        with mock.patch.object(ui, "get_solved_schedule", return_value=SolvedSchedule()):
+            await source.build_pages(42, None)
+        source.update_interval.assert_called_with(42)
+
+    def test_the_loop_ticks_for_a_user_only_when_their_timer_has_come_round(self):
+        cog = loop.ScheduleMessageLoop.__new__(loop.ScheduleMessageLoop)
+        with mock.patch.object(loop, "timer_due", side_effect=lambda user_id: user_id == 1) as due:
+            self.assertEqual((cog.due(1), cog.due(2)), (True, False))
+        self.assertEqual(due.call_args_list, [mock.call(1), mock.call(2)])
+
+
+class TestWhatIsNotCurrent(unittest.IsolatedAsyncioTestCase):
+    """A schedule the user's data moved on from, or none calculated, says so rather than pass for current."""
+
+    async def test_one_the_data_moved_on_from_says_so_under_it(self):
+        _, pages = await build([item("task", "Report", 0, 10, 1)], outdated=True)
+
+        self.assertIn("Report", pages[0].content)
+        self.assertTrue(pages[0].content.endswith(ui.OUTDATED_NOTE))
+
+    async def test_a_current_one_says_nothing_of_it(self):
+        _, pages = await build([item("task", "Report", 0, 10, 1)])
+        self.assertNotIn(ui.OUTDATED_NOTE, pages[0].content)
+
+    async def test_none_calculated_says_how_to_calculate_it_not_that_there_is_nothing(self):
+        source = ui.SchedulePageSource()
+        source.phrases = lambda guild_id: {}
+        with mock.patch.object(ui, "get_solved_schedule", return_value=SolvedSchedule(status=NOT_CALCULATED)):
+            pages = await source.build_pages(1, None)
+
+        self.assertEqual(len(pages), 1)
+        self.assertIn(ui.NOT_CALCULATED_TEXT, pages[0].content)
+        self.assertNotIn(ui.NO_ITEMS_TEXT, pages[0].content)
 
 
 if __name__ == "__main__":

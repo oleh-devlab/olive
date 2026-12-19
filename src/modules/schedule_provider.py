@@ -1098,6 +1098,56 @@ def _solver_setting(name: str, value: object) -> int | float:
     return value
 
 
+def _min_recalculate_seconds() -> int:
+    """The shortest timer a user may set: every solve waits on the one solver lock, everyone's alike."""
+    return int(getattr(settings, "schedule_min_recalculate_seconds", 60))
+
+
+def _max_recalculate_seconds() -> int:
+    return max(int(getattr(settings, "schedule_max_recalculate_seconds", 86400)), _min_recalculate_seconds())
+
+
+def _recalculation_defaults() -> dict:
+    """When a user's schedule is solved again on its own, for one who has not said: as an operator's settings.py has it.
+
+    The timer's length is `schedule_loop_update_seconds`, which was everyone's
+    timer before each user could set their own.
+    """
+    return {
+        "recalculate_on_change": bool(getattr(settings, "schedule_default_recalculate_on_change", False)),
+        "recalculate_on_timer": bool(getattr(settings, "schedule_default_recalculate_on_timer", True)),
+        "recalculate_every_seconds": int(getattr(settings, "schedule_loop_update_seconds", 600)),
+    }
+
+
+def recalculation_limits() -> dict:
+    """What the timer may be set to -- the rule `_recalculation_setting` keeps, said for a page to offer."""
+    return {"recalculate_every_seconds": {"min": _min_recalculate_seconds(), "max": _max_recalculate_seconds()}}
+
+
+def _recalculation_setting(name: str, value: object) -> bool | int:
+    """One of the settings of when a schedule is solved again on its own, as it is stored, or refused."""
+    if name in ("recalculate_on_change", "recalculate_on_timer"):
+        if not isinstance(value, bool):
+            raise ScheduleValidationError(f"'{name}' must be true or false.")
+        return value
+    if name != "recalculate_every_seconds":
+        raise ScheduleValidationError(f"There is no recalculation setting {name!r}.")
+    # `True == 1`, and a float may be infinite or no whole number.
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and (not math.isfinite(value) or value != int(value)))
+    ):
+        raise ScheduleValidationError(f"'{name}' must be a whole number of seconds.")
+    limit = recalculation_limits()[name]
+    if not limit["min"] <= value <= limit["max"]:
+        raise ScheduleValidationError(
+            f"The schedule may be recalculated every {limit['min']} to {limit['max']} seconds."
+        )
+    return int(value)
+
+
 class ScheduleProvider:
 
     def _load_data(self, user_id: int) -> dict:
@@ -1228,6 +1278,51 @@ class ScheduleProvider:
         entry.update(settled)
         self.save_channels(data)
         _data_changed(user_id)
+        return True
+
+    def recalculation_settings(self, user_id: int) -> dict:
+        """When the user's schedule is solved again on its own, each as they set it or at its default.
+
+        A timer stored before the operator moved its limits is read within
+        them: the limits are there for everyone's wait on the solver.
+        """
+        stored = self.get_settings(user_id)
+        chosen = {}
+        # One stored as anything but its own type -- a hand edit -- reads as
+        # not set: the solver's timer must not hang on a word in a file.
+        for name, default in _recalculation_defaults().items():
+            value = stored.get(name)
+            valid = isinstance(value, bool) if isinstance(default, bool) else type(value) is int
+            chosen[name] = value if valid else default
+        limit = recalculation_limits()["recalculate_every_seconds"]
+        chosen["recalculate_every_seconds"] = min(max(chosen["recalculate_every_seconds"], limit["min"]), limit["max"])
+        return chosen
+
+    def update_recalculation_settings(self, user_id: int, changes: dict) -> bool:
+        """
+        Sets some of when the user's schedule is solved again on its own, each
+        kept to what it may be whoever sets it, and refused whole if any one
+        is not. False when the user has no schedule channel to keep them by.
+
+        Unlike the solver's settings, none of these is anything a solve reads,
+        so the data revision stays where it is: the last solve is as good as it
+        was. What changes is whether the next change, or the timer, solves.
+        """
+        if not changes:
+            raise ScheduleValidationError("Nothing to change.")
+        settled = {name: _recalculation_setting(name, value) for name, value in changes.items()}
+        data = self.load_channels()
+        entry = data.get(str(user_id))
+        if entry is None:
+            return False
+        # `True == 1`: a value stored in another type is stored again in its own.
+        if all(
+            name in entry and type(entry[name]) is type(value) and entry[name] == value
+            for name, value in settled.items()
+        ):
+            return True
+        entry.update(settled)
+        self.save_channels(data)
         return True
 
     def create_backup(self, user_id: int) -> dict:

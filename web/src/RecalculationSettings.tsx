@@ -1,0 +1,92 @@
+import { useState } from "react";
+
+import { NumberSetting, Switch } from "./SettingsDialog";
+import { SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
+
+// When the schedule is worked out again without being asked, as
+// `/schedule_channel recalculation` sets it in Discord: kept on the server
+// beside the user's channel, by the provider's rules, so every page and the
+// bot go by the same. Recalculate, and Refresh under the Discord message,
+// work it out whenever asked, whatever is set here.
+
+export interface Recalculation {
+  recalculate_on_change: boolean;
+  recalculate_on_timer: boolean;
+  recalculate_every_seconds: number;
+}
+
+interface Limits {
+  recalculate_every_seconds: { min: number; max: number };
+}
+
+const onOff = (value: unknown): string =>
+  typeof value === "boolean" ? (value ? "on" : "off") : `${String(value)} s`;
+
+export function RecalculationSettings({
+  open,
+  onChange,
+  notify,
+  fail,
+}: {
+  // Whether the window is open: it reads the settings again on each opening.
+  open: boolean;
+  // Told of every change the server took: one turned on may work the schedule out now.
+  onChange: () => void;
+  // The page's own line, for what is said once the window is closed.
+  notify: (text: string, undo?: () => void) => void;
+  fail: (error: unknown) => void;
+}) {
+  const kept = useKeptSettings<Recalculation, Limits>({
+    open,
+    key: "recalculation",
+    limitsKey: "recalculation_limits",
+    path: "/api/settings/recalculation",
+    onChange,
+    notify,
+    fail,
+    show: onOff,
+  });
+  const { settings, limits, set, choose } = kept;
+  // A switch shows what it was switched to while that is sent, rather than
+  // stay as it was until the server answers; refused, it goes back.
+  const [switching, setSwitching] = useState<Partial<Recalculation>>({});
+  function flip(name: "recalculate_on_change" | "recalculate_on_timer", on: boolean, what: string) {
+    setSwitching((now) => ({ ...now, [name]: on }));
+    void choose(name, on, what).finally(() =>
+      setSwitching((now) => {
+        const rest = { ...now };
+        delete rest[name];
+        return rest;
+      }),
+    );
+  }
+
+  if (!settings || !limits) return <SettingsLoading problem={kept.problem} retry={kept.retry} />;
+
+  return (
+    <>
+      <Switch
+        label="After changes"
+        hint="As soon as a task, routine or time block is saved — here, in Discord or by the assistant — or a solver setting is changed. Off, the schedule stays as it was, marked as changed since, until it is recalculated."
+        checked={switching.recalculate_on_change ?? settings.recalculate_on_change}
+        onChange={(on) => flip("recalculate_on_change", on, "Recalculating after changes")}
+      />
+      <Switch
+        label="On a timer"
+        hint="When the bot starts, and then every so often, so the schedule keeps starting from now. Off, it is not worked out after the bot restarts until it is asked for."
+        checked={switching.recalculate_on_timer ?? settings.recalculate_on_timer}
+        onChange={(on) => flip("recalculate_on_timer", on, "Recalculating on a timer")}
+      />
+      <NumberSetting
+        label="Every"
+        hint="How long after the last calculation the timer works it out again, however that one came about."
+        value={settings.recalculate_every_seconds}
+        min={limits.recalculate_every_seconds.min}
+        max={limits.recalculate_every_seconds.max}
+        unit="s"
+        onCommit={(value) => set("recalculate_every_seconds", value, "The timer")}
+      />
+      <SettingsNotice notice={kept.notice} problem={kept.problem} />
+    </>
+  );
+}

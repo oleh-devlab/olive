@@ -62,6 +62,10 @@ export interface Me {
 }
 
 // What GET /api/schedule hands out: the engine's last solve (schedule_web.schedule_to_json).
+
+// A schedule's status when none has been worked out since the bot started.
+export const NOT_CALCULATED = "NOT_CALCULATED";
+
 export type EntryType = "task" | "fixed_routine" | "flexible_routine" | "time_block";
 
 export interface ScheduleEntry {
@@ -76,7 +80,12 @@ export interface ScheduleEntry {
 
 export interface SolvedSchedule {
   computed_at: string | null;
+  // The solver's, or NOT_CALCULATED: none worked out since the bot started,
+  // the user's schedule being recalculated on no timer.
   status: string;
+  // Whether the user's data changed after it was worked out, and nothing
+  // worked it out again: it is not recalculated after changes.
+  outdated: boolean;
   solve_time: number;
   planning_days: number;
   items: ScheduleEntry[];
