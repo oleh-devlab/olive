@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 
 import { api } from "./api";
 import {
@@ -128,6 +137,12 @@ export function Schedule({
   }
 
   const byDay = useMemo(() => segmentsByDay(schedule?.items ?? []), [schedule]);
+  // The same function every render, so an entry pointed at or not is all
+  // that redraws it (see Entry).
+  const pointAt = useMemo(
+    () => pointer && ((entry: ScheduleEntry | null) => pointer.set(entry && pointedAt(entry))),
+    [pointer],
+  );
 
   // The folded timer's place is there from the start: a schedule that never
   // loads must not take the way to the timer with it.
@@ -241,7 +256,7 @@ export function Schedule({
           present={present}
           scrollInside={scrollInside}
           pointed={pointed}
-          onPoint={pointer && ((entry) => pointer.set(entry && pointedAt(entry)))}
+          onPoint={pointAt}
         />
       ) : (
         <p className="calendar-empty muted">
@@ -318,8 +333,14 @@ interface GridProps {
 // days' names, when it is taller than the screen has room for.
 function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollInside, pointed, onPoint }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
-  const range = { from: fromHour * 60, to: toHour * 60 };
-  const segments = days.flatMap((day) => byDay.get(day) ?? []);
+  const range = useMemo(() => ({ from: fromHour * 60, to: toHour * 60 }), [fromHour, toHour]);
+  // By what the days are, not by the array: the page hands a new one each
+  // time it draws, which is also each time something is pointed at.
+  const daysKey = days.join(",");
+  const segments = useMemo(
+    () => daysKey.split(",").flatMap((day) => byDay.get(day) ?? []),
+    [daysKey, byDay],
+  );
   const pointing = segments.some((segment) => isPointed(segment.entry, pointed));
 
   // How wide a day is decides how many lines a name wraps to, and so how tall
@@ -353,33 +374,39 @@ function CalendarGrid({ days, byDay, hours: [fromHour, toHour], present, scrollI
   const room = Math.max(MIN_ROOM_PX, screen.height - screen.top - BELOW_PX);
 
   // Each task or routine laid out at a density: the room the axis makes for
-  // it, and what the entry clamps its name to, so its times stay in sight.
-  const layOut = (density: Density) => {
-    const layouts = new Map<Segment, Layout>();
-    for (const segment of segments) {
-      if (segment.entry.type !== "time_block") {
-        const space = dayWidth / segment.lanes - ENTRY_INSET_PX;
-        layouts.set(segment, layOutEntry(segment.entry, space, narrow, density.timePx));
+  // it, and what the entry clamps its name to, so its times stay in sight --
+  // at the most comfortable density the calendar fits on the screen at.
+  // Every name is measured on a canvas, word by word, at one density or more:
+  // worked out again only when what it depends on changes, not each time the
+  // calendar is drawn -- which pointing at a row of a table does.
+  const laid = useMemo(() => {
+    const layOut = (density: Density) => {
+      const layouts = new Map<Segment, Layout>();
+      for (const segment of segments) {
+        if (segment.entry.type !== "time_block") {
+          const space = dayWidth / segment.lanes - ENTRY_INSET_PX;
+          layouts.set(segment, layOutEntry(segment.entry, space, narrow, density.timePx));
+        }
       }
+      const axis = buildAxis(
+        segments,
+        range,
+        (segment) => {
+          const layout = layouts.get(segment);
+          if (!layout || layout.inline) return density.linePx;
+          return entryPx(density) + (layout.lines - 1) * nameLinePx(density);
+        },
+        density,
+      );
+      return { density, layouts, axis };
+    };
+    let fitted = layOut(DENSITIES[0]);
+    for (const density of DENSITIES.slice(1)) {
+      if (fitted.axis.height + HEAD_PX <= room) break;
+      fitted = layOut(density);
     }
-    const axis = buildAxis(
-      segments,
-      range,
-      (segment) => {
-        const layout = layouts.get(segment);
-        if (!layout || layout.inline) return density.linePx;
-        return entryPx(density) + (layout.lines - 1) * nameLinePx(density);
-      },
-      density,
-    );
-    return { density, layouts, axis };
-  };
-  // The most comfortable density the calendar fits on the screen at.
-  let laid = layOut(DENSITIES[0]);
-  for (const density of DENSITIES.slice(1)) {
-    if (laid.axis.height + HEAD_PX <= room) break;
-    laid = layOut(density);
-  }
+    return fitted;
+  }, [segments, dayWidth, narrow, range, room]);
   const { density, layouts, axis } = laid;
   const nowShown = present.minute >= range.from && present.minute <= range.to;
   const scrolls = scrollInside && axis.height + HEAD_PX > room * GROWTH;
@@ -569,7 +596,9 @@ interface EntryProps {
   onPoint?: (entry: ScheduleEntry | null) => void;
 }
 
-function Entry({ segment, range, y, layout, pointed = false, onPoint }: EntryProps) {
+// Drawn again only when its props change: pointing at something redraws
+// the entries it picks out or lets go of, not all of them.
+const Entry = memo(function Entry({ segment, range, y, layout, pointed = false, onPoint }: EntryProps) {
   // A block can reach past the hours shown; only what is inside them is drawn.
   const shown = clip(segment, range);
   if (!shown) return null;
@@ -611,7 +640,7 @@ function Entry({ segment, range, y, layout, pointed = false, onPoint }: EntryPro
       <span className="entry-time">{times}</span>
     </div>
   );
-}
+});
 
 // What the Discord message says above the schedule, in two parts, which the
 // page's header shows (App.tsx): when it was calculated and how long that
