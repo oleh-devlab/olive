@@ -168,10 +168,14 @@ test("an Undo pressed while another move is saved is done once that one is", asy
   // Released, the gate lets every request after through as well.
   release();
 
-  // Work back before Home, where it was, with Garden's move kept.
+  // Work back before Home, where it was, with Garden's move kept -- and the
+  // Undo Garden's move offered meanwhile still offered beside it.
   await expect(status(page)).toContainText("Folder “Work” is back in its place.");
+  await expect(status(page)).toContainText("Folder “Garden” moved above “Work”.");
   await expect.poll(() => shown(page)).toEqual(["Work", "Home", "Garden"]);
   expect(user.read().folders?.map((folder) => folder.name)).toEqual(["Work", "Home", "Garden"]);
+  await status(page).getByRole("button", { name: "Undo" }).click();
+  await expect(status(page)).toContainText("Folder “Garden” is back in its place.");
 });
 
 test("Undo of a folder deleted or renamed since says so, by the name it has now", async ({ page, user }) => {

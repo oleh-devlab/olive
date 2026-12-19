@@ -93,8 +93,9 @@ interface Place {
 
 interface Props<T extends Item> {
   config: TableConfig<T>;
-  // Says what was done, with a way to undo it where there is one.
-  notify: (text: string, undo?: () => void) => void;
+  // Says what was done, with a way to undo it where there is one. What an
+  // Undo did is said `beside` an Undo already offered, rather than over it.
+  notify: (text: string, undo?: () => void, beside?: boolean) => void;
   fail: (error: unknown) => void;
   actions?: (item: T) => ReactNode;
   // What a group's heading offers besides adding to it, such as renaming it.
@@ -552,7 +553,8 @@ export function Table<T extends Item>({
       await load();
       onChange?.();
       if (from) notify(`${noun} #${id} moved to “${to.name}”.`, () => void move(id, from, null));
-      else notify(`${noun} #${id} is back in “${to.name}”.`);
+      // Beside whatever Undo the write it waited for offered meanwhile.
+      else notify(`${noun} #${id} is back in “${to.name}”.`, undefined, true);
     });
     if (!ran && !from) await undoWhenWritten(() => move(id, to, null));
   }
@@ -609,7 +611,7 @@ export function Table<T extends Item>({
       // As it is called now: renamed meanwhile, say, in another tab.
       const what = `${grouping.noun} “${now.find((other) => other.id === group.id)?.name ?? group.name}”`;
       if (undoable) notify(`${what} moved${movedTo(now, to)}.`, () => void place(group, was, false));
-      else notify(`${what} is back in its place.`);
+      else notify(`${what} is back in its place.`, undefined, true);
     });
     if (!ran && !undoable) await undoWhenWritten(() => place(group, where, false));
   }

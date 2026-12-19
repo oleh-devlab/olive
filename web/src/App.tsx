@@ -304,7 +304,19 @@ export default function App({ loginError }: { loginError?: string }) {
   // Where the folded timer goes: a place in the calendar's toolbar.
   const [timerSlot, setTimerSlot] = useState<HTMLElement | null>(null);
 
-  const notify = useCallback((text: string, undo?: () => void) => setStatus({ text, kind: "ok", undo }), []);
+  // One notice at a time, each over the last -- but for what an Undo did,
+  // said `beside` an Undo offered meanwhile, which it would otherwise take
+  // away: an Undo pressed while another write was saved runs once that one
+  // is done, after that write has offered its own (Table.tsx).
+  const notify = useCallback(
+    (text: string, undo?: () => void, beside = false) =>
+      setStatus((current) =>
+        beside && !undo && current.kind === "ok" && current.undo
+          ? { ...current, text: `${text} ${current.text}` }
+          : { text, kind: "ok", undo },
+      ),
+    [],
+  );
 
   const fail = useCallback((error: unknown) => {
     const failure = error instanceof ApiError ? error : new ApiError(String(error));
