@@ -1,0 +1,72 @@
+name: Shedry (schedule web page) tests
+
+# The page tests drive the built page in a browser against the bot's own web
+# app (web/e2e/server.py), so they are run when either side changes: the page,
+# or the Python behind its API: the schedule modules, the vendored scheduler,
+# and core/, which they import more of than it looks (personal_channels, utils).
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'web/**'
+      - 'src/modules/schedule_*.py'
+      - 'src/modules/automatic_timetable_py'
+      - 'src/core/**'
+      - 'requirements.txt'
+      - '.github/workflows/web-e2e.yml'
+  pull_request:
+    branches:
+      - '**'
+    paths:
+      - 'web/**'
+      - 'src/modules/schedule_*.py'
+      - 'src/modules/automatic_timetable_py'
+      - 'src/core/**'
+      - 'requirements.txt'
+      - '.github/workflows/web-e2e.yml'
+
+jobs:
+  e2e:
+    name: Page tests in Chromium
+    runs-on: ubuntu-latest
+    # A run takes well under a minute; a server or browser that hangs should
+    # not hold the runner for GitHub's six hours.
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          # The web app reaches the vendored scheduler through the provider.
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Node dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Build the page and run its tests
+        working-directory: web
+        env:
+          PYTHON: python
+        run: npm run e2e

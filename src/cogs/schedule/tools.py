@@ -7,9 +7,9 @@ from disnake.ext import commands
 from core import cache, utils
 from core.personal_channels import ChannelSetupError, create_channel_pair
 from modules import schd_item_formatters
-from modules.schedule_exceptions import ScheduleValidationError
+from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleValidationError
 from modules.schedule_models import REPEAT_ONCE, REPEAT_WEEKLY, TIMEBLOCK_REPEATS
-from modules.schedule_provider import ScheduleProvider
+from modules.schedule_provider import ScheduleProvider, recalculation_limits
 from modules.schedule_validators import (
     validate_routine_creation_data,
     validate_routine_update_data,
@@ -66,11 +66,6 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
         try:
-            tasks = provider.list_tasks(inter.author.id)
-            max_tasks = getattr(settings, "schedule_max_tasks_per_user", 200)
-            if len(tasks) >= max_tasks:
-                return await inter.edit_original_response(f"You have reached the maximum limit of {max_tasks} tasks.")
-
             new_task = validate_task_creation_data(
                 name=name,
                 duration_min=duration_min,
@@ -81,7 +76,6 @@ class AutoSchedule(commands.Cog):
                 min_chunk_duration_min=min_chunk_duration_min,
                 deadline=deadline,
                 depends_on=depends_on,
-                user_id=inter.author.id,
             )
             new_id = provider.add_task(inter.author.id, new_task)
             await inter.edit_original_response(f"Task '{name}' added successfully with ID {new_id}.")
@@ -123,8 +117,6 @@ class AutoSchedule(commands.Cog):
         minutes: int = commands.Param(description=phrases_cmd.get("param_spend_minutes", "Minutes spent")),
     ):
         await inter.response.defer(ephemeral=True)
-        if minutes <= 0:
-            return await inter.edit_original_response("Error: minutes must be > 0.")
         try:
             is_completed, remaining = provider.spend_task_time(inter.author.id, task_id, minutes)
             if is_completed:
@@ -177,15 +169,12 @@ class AutoSchedule(commands.Cog):
                 min_chunk_duration_min=min_chunk_duration_min,
                 deadline=deadline,
                 depends_on=depends_on,
-                user_id=inter.author.id,
-                self_id=task_id,
             )
 
-            success = provider.edit_task(inter.author.id, task_id, **updates)
-            if success:
-                await inter.edit_original_response(f"Task {task_id} updated successfully.")
-            else:
-                await inter.edit_original_response(f"Task {task_id} not found.")
+            provider.update_task(inter.author.id, task_id, updates)
+            await inter.edit_original_response(f"Task {task_id} updated successfully.")
+        except ScheduleItemNotFoundError:
+            await inter.edit_original_response(f"Task {task_id} not found.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
         except Exception as e:
@@ -260,13 +249,6 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
         try:
-            blocks = provider.list_time_blocks(inter.author.id)
-            max_blocks = getattr(settings, "schedule_max_timeblocks_per_user", 20)
-            if len(blocks) >= max_blocks:
-                return await inter.edit_original_response(
-                    f"You have reached the maximum limit of {max_blocks} timeblocks."
-                )
-
             wd_list = None
             if weekdays:
                 # Naming days is what makes a block weekly, the same way it does
@@ -320,7 +302,7 @@ class AutoSchedule(commands.Cog):
             if not updates:
                 return await inter.edit_original_response("Nothing to change: name at least one field to edit.")
 
-            provider.edit_time_block(inter.author.id, block_id, **updates)
+            provider.update_time_block(inter.author.id, block_id, updates)
             await inter.edit_original_response(f"Timeblock {block_id} updated.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
@@ -388,13 +370,6 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
         try:
-            routines = provider.list_routines(inter.author.id)
-            max_routines = getattr(settings, "schedule_max_routines_per_user", 30)
-            if len(routines) >= max_routines:
-                return await inter.edit_original_response(
-                    f"You have reached the maximum limit of {max_routines} routines."
-                )
-
             wd_list = None
             repeat = "daily"
             if weekdays:
@@ -411,7 +386,6 @@ class AutoSchedule(commands.Cog):
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=inter.author.id,
             )
             provider.add_routine(inter.author.id, r)
             await inter.edit_original_response(f"Fixed routine '{name}' added successfully.")
@@ -477,13 +451,6 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
         try:
-            routines = provider.list_routines(inter.author.id)
-            max_routines = getattr(settings, "schedule_max_routines_per_user", 30)
-            if len(routines) >= max_routines:
-                return await inter.edit_original_response(
-                    f"You have reached the maximum limit of {max_routines} routines."
-                )
-
             wd_list = None
             repeat = "daily"
             if weekdays:
@@ -500,7 +467,6 @@ class AutoSchedule(commands.Cog):
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=inter.author.id,
             )
             provider.add_routine(inter.author.id, r)
             await inter.edit_original_response(f"Flexible routine '{name}' added successfully.")
@@ -597,15 +563,12 @@ class AutoSchedule(commands.Cog):
                 priority=priority,
                 break_duration_min=break_duration_min,
                 depends_on=depends_on,
-                user_id=inter.author.id,
-                self_id=routine_id,
             )
 
-            success = provider.edit_routine(inter.author.id, routine_id, **updates)
-            if success:
-                await inter.edit_original_response(f"Routine {routine_id} updated successfully.")
-            else:
-                await inter.edit_original_response(f"Routine {routine_id} not found.")
+            provider.update_routine(inter.author.id, routine_id, updates)
+            await inter.edit_original_response(f"Routine {routine_id} updated successfully.")
+        except ScheduleItemNotFoundError:
+            await inter.edit_original_response(f"Routine {routine_id} not found.")
         except ScheduleValidationError as e:
             await inter.edit_original_response(str(e))
         except Exception as e:
@@ -721,72 +684,132 @@ class AutoSchedule(commands.Cog):
     ):
         await inter.response.defer(ephemeral=True)
 
-        max_days = getattr(settings, "schedule_max_planning_days", 60)
-        max_timeout = getattr(settings, "schedule_max_compute_timeout", 15.0)
-        allowed_steps = getattr(settings, "schedule_allowed_step_minutes", [1, 5, 15])
-
-        if planning_days is not None and (planning_days < 1 or planning_days > max_days):
-            return await inter.edit_original_response(
-                f"Please choose a number of days between 1 and {max_days} (large horizons may cause calculation timeouts)."
+        # Every rule a setting keeps is the provider's, for the web page too.
+        changes = {
+            name: value
+            for name, value in (
+                ("planning_days", planning_days),
+                ("priority_threshold", priority_threshold),
+                ("packer_timeout", packer_timeout),
+                ("gravity_timeout", gravity_timeout),
+                ("step_minutes", step_minutes),
             )
+            if value is not None
+        }
+        no_channel = "You don't have a schedule channel yet. Please use `/schedule_channel create` first."
+        if provider.channels.get(inter.author.id) is None:
+            return await inter.edit_original_response(no_channel)
+        if changes:
+            try:
+                success = provider.update_schedule_settings(inter.author.id, changes)
+            except ScheduleValidationError as e:
+                return await inter.edit_original_response(str(e))
+            if not success:
+                return await inter.edit_original_response(no_channel)
 
-        if priority_threshold is not None and (priority_threshold < 0 or priority_threshold > 10):
-            return await inter.edit_original_response("Priority threshold must be between 0 and 10.")
-
-        if packer_timeout is not None and (packer_timeout <= 0 or packer_timeout > max_timeout):
-            return await inter.edit_original_response(
-                f"Packer timeout must be greater than 0 and up to {max_timeout} seconds."
-            )
-
-        if gravity_timeout is not None and (gravity_timeout <= 0 or gravity_timeout > max_timeout):
-            return await inter.edit_original_response(
-                f"Gravity timeout must be greater than 0 and up to {max_timeout} seconds."
-            )
-
-        if step_minutes is not None and step_minutes not in allowed_steps:
-            return await inter.edit_original_response(f"Step minutes must be one of {allowed_steps}.")
-
-        if (
-            planning_days is None
-            and priority_threshold is None
-            and packer_timeout is None
-            and gravity_timeout is None
-            and step_minutes is None
-        ):
-            return await inter.edit_original_response("Please provide at least one setting to update.")
-
-        success = provider.update_schedule_settings(
-            inter.author.id,
-            planning_days=planning_days,
-            priority_threshold=priority_threshold,
-            packer_timeout=packer_timeout,
-            gravity_timeout=gravity_timeout,
-            step_minutes=step_minutes,
+        # Asked with nothing to set, it says what is set, as `recalculation` does.
+        chosen = provider.solver_settings(inter.author.id)
+        await inter.edit_original_response(
+            ("Schedule settings updated:\n" if changes else "Schedule settings:\n")
+            + f"- Planning horizon: {chosen['planning_days']} days\n"
+            + f"- Priority threshold: {chosen['priority_threshold']}\n"
+            + f"- Packer timeout: {chosen['packer_timeout']}s\n"
+            + f"- Gravity timeout: {chosen['gravity_timeout']}s\n"
+            + f"- Time step: {chosen['step_minutes']} min"
         )
-        if success:
-            msg = "Schedule settings updated:\n"
-            if planning_days is not None:
-                msg += f"- Planning horizon: {planning_days} days\n"
-            if priority_threshold is not None:
-                msg += f"- Priority threshold: {priority_threshold}\n"
-            if packer_timeout is not None:
-                msg += f"- Packer timeout: {packer_timeout}s\n"
-            if gravity_timeout is not None:
-                msg += f"- Gravity timeout: {gravity_timeout}s\n"
-            if step_minutes is not None:
-                msg += f"- Time step: {step_minutes} min\n"
-            await inter.edit_original_response(msg)
 
-            # The command is used in the tasks channel; the message lives in the
-            # schedule one, so the update has to be aimed there.
-            entry = provider.channels.get(inter.author.id)
-            schedule_channel_id = provider.channels.display_channel_id(entry) if entry else None
-            if schedule_channel_id:
-                self.bot.dispatch("schedule_update", schedule_channel_id)
-        else:
-            await inter.edit_original_response(
-                "You don't have a schedule channel yet. Please use `/schedule_channel create` first."
+    @schedule_channel.sub_command(
+        name="recalculation",
+        description=phrases_cmd.get(
+            "cmd_schedule_channel_recalculation_desc", "When your schedule is recalculated on its own"
+        ),
+    )
+    async def schedule_channel_recalculation(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        after_changes: bool = commands.Param(
+            default=None,
+            description=phrases_cmd.get(
+                "param_recalculate_on_change", "Recalculate as soon as tasks, routines, blocks or settings change"
+            ),
+        ),
+        on_timer: bool = commands.Param(
+            default=None,
+            description=phrases_cmd.get(
+                "param_recalculate_on_timer", "Recalculate when the bot starts and every so many seconds"
+            ),
+        ),
+        every_seconds: int = commands.Param(
+            default=None,
+            description=phrases_cmd.get("param_recalculate_every_seconds", "How often the timer recalculates (s)"),
+            # Offered within the operator's limits, as Discord registers it at the
+            # start; the provider still judges, should they move since.
+            min_value=recalculation_limits()["recalculate_every_seconds"]["min"],
+            max_value=recalculation_limits()["recalculate_every_seconds"]["max"],
+        ),
+    ):
+        await inter.response.defer(ephemeral=True)
+        no_channel = "You don't have a schedule channel yet. Please use `/schedule_channel create` first."
+        if provider.channels.get(inter.author.id) is None:
+            return await inter.edit_original_response(no_channel)
+
+        # Every rule they keep is the provider's, for the web page too.
+        changes = {
+            name: value
+            for name, value in (
+                ("recalculate_on_change", after_changes),
+                ("recalculate_on_timer", on_timer),
+                ("recalculate_every_seconds", every_seconds),
             )
+            if value is not None
+        }
+        if changes:
+            try:
+                success = provider.update_recalculation_settings(inter.author.id, changes)
+            except ScheduleValidationError as e:
+                return await inter.edit_original_response(str(e))
+            if not success:
+                return await inter.edit_original_response(no_channel)
+
+        # Asked with nothing to set, it says what is set.
+        chosen = provider.recalculation_settings(inter.author.id)
+        # The length is said with the timer off too: it may just have been set.
+        every = chosen["recalculate_every_seconds"]
+        timer = f"every {every} s" if chosen["recalculate_on_timer"] else f"off (every {every} s when on)"
+        await inter.edit_original_response(
+            ("Recalculation settings updated:\n" if changes else "Recalculation settings:\n")
+            + f"- After changes: {'on' if chosen['recalculate_on_change'] else 'off'}\n"
+            + f"- On a timer (and when the bot starts): {timer}\n"
+            + "The Refresh button under the schedule recalculates it whenever you ask."
+        )
+
+    @schedule_channel.sub_command(
+        name="web",
+        description=phrases_cmd.get("cmd_schedule_channel_web_desc", "Link to edit your schedule in a browser"),
+    )
+    async def schedule_channel_web(self, inter: disnake.ApplicationCommandInteraction):
+        await inter.response.defer(ephemeral=True)
+        phrases = utils.get_phrases(inter.guild.id if inter.guild else None).get("schedule", {})
+
+        base_url = getattr(settings, "schedule_web_base_url", "")
+        if not base_url:
+            await inter.edit_original_response(
+                phrases.get("web_disabled", "The web editor is not enabled on this bot.")
+            )
+            return
+
+        if provider.channels.get(inter.author.id) is None:
+            await inter.edit_original_response(
+                phrases.get(
+                    "web_no_channel",
+                    "The web editor opens your schedule, so create one first with `/schedule_channel create`.",
+                )
+            )
+            return
+
+        await inter.edit_original_response(
+            utils.format_phrase(phrases, "web_link", "Edit your schedule here: {url}", url=base_url.rstrip("/") + "/")
+        )
 
 
 def setup(bot):

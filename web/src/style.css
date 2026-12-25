@@ -1,0 +1,2111 @@
+/* The page's colours, by role. Neutrals lean a little toward olive, after the
+   bot's name and mark; the accent is the olive itself. The calendar's three
+   kinds -- task, fixed routine, flexible routine -- are told apart by hue
+   alone, so they were picked to stay apart under every common colour
+   blindness, in each mode (a time block is grey and hatched besides). */
+:root {
+  color-scheme: light dark;
+  --bg: #eceee6;
+  --surface: #ffffff;
+  /* Headings of tables, the new row, the tracks of grouped buttons. */
+  --surface-2: #f7f8f4;
+  --text: #1b1f18;
+  --muted: #5f675a;
+  --border: #e0e4d9;
+  --border-strong: #c9cfc0;
+  --accent: #4e6e17;
+  --accent-text: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  --danger: #c93c3c;
+  --warn: #8a5a00;
+  --warn-bg: #fdefc8;
+  --ok: #2f7d32;
+  --row-hover: #f6f7f2;
+  --editing: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --focus: color-mix(in srgb, var(--accent) 50%, transparent);
+  --radius: 10px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 2px rgb(27 31 24 / 6%), 0 2px 6px rgb(27 31 24 / 5%);
+  /* What the calendar draws each kind of entry in, and how strongly an
+     entry's background is tinted with it. */
+  --task: #257de0;
+  --fixed: #f47230;
+  --flexible: #00b894;
+  --block: #8a9184;
+  --tint: 20%;
+  --now: #e5484d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f110e;
+    --surface: #1a1d18;
+    --surface-2: #222620;
+    --text: #e6e9e1;
+    --muted: #9aa292;
+    --border: #30352c;
+    --border-strong: #464c40;
+    --accent: #9bc152;
+    --accent-text: #141613;
+    --danger: #f07070;
+    --warn: #f2c35b;
+    --warn-bg: #3a2f12;
+    --ok: #7fcf7f;
+    --row-hover: #232720;
+    --shadow: 0 1px 2px rgb(0 0 0 / 30%);
+    --task: #338ced;
+    --fixed: #e76624;
+    --flexible: #00a888;
+    --block: #79806f;
+    --tint: 30%;
+    --now: #ff6369;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.icon.filled {
+  fill: currentColor;
+  stroke: none;
+  width: 12px;
+  height: 12px;
+}
+
+.icon.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon.spin {
+    animation: none;
+  }
+}
+
+/* --- Header --- */
+
+/* The bar along the top, on the page's surface like the cards below it. Its
+   edge is a shadow rather than a border, so it is no taller for it. */
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 6px 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.bar h1 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.logo {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+/* The mark on a disc of the accent's own tint. */
+.logo-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+}
+
+.logo-mark .logo {
+  width: 14px;
+  height: 14px;
+}
+
+.brand {
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.who {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--muted);
+}
+
+.who-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+#who-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The first letter of the user's name, in place of a picture. */
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+#logout {
+  padding: 0 4px;
+  color: var(--muted);
+}
+
+#logout:hover {
+  background: var(--row-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+/* What the Discord message says above the schedule, between the title and
+   the user's name; App.tsx (layOutHeader) works out what fits where. The
+   header's gap is HEADER_GAP_PX there. */
+.head-facts {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* How far ahead it plans, under the user's name when not on the one line. */
+.head-plan {
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* Not even that fits, as on a phone: when it was solved goes on a line of
+   its own under the title and the name, and wraps there. */
+.header-below .head-facts {
+  flex-basis: 100%;
+  order: 3;
+  white-space: normal;
+}
+
+main {
+  /* The whole width: the calendar is what gains from it. */
+  padding: 6px 8px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 10px;
+}
+
+#login-view {
+  max-width: 420px;
+  margin: 64px auto;
+  padding: 28px 28px 24px;
+  text-align: center;
+}
+
+#login-view .logo {
+  width: 52px;
+  height: 52px;
+}
+
+#login-view h2 {
+  margin: 10px 0 6px;
+  font-size: 18px;
+}
+
+#login-view p {
+  margin: 0 0 16px;
+}
+
+#login-view .button {
+  padding: 6px 18px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.hint {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+}
+
+/* A tab's hint, with what the tab offers besides its table beside it. */
+/* Where the text has no room for a readable line beside them, such as on a
+   phone, the buttons go under it. */
+.hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.hint-row .hint {
+  flex: 1 1 24em;
+  margin: 0;
+}
+
+.hint-row button {
+  flex-shrink: 0;
+}
+
+/* While searching, a folder's heading folds nothing away. */
+.group-toggle[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* The tasks' search, beside the buttons over them. */
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 16rem;
+  min-width: 10rem;
+}
+
+.search .search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.search input {
+  width: 100%;
+  padding-left: 30px;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.status {
+  margin: 0;
+  font-size: 13px;
+}
+
+.status.ok {
+  color: var(--ok);
+}
+
+.status.error {
+  color: var(--danger);
+}
+
+.status-undo {
+  margin-left: 8px;
+  font-weight: 600;
+}
+
+.status.ok:not(:empty)::before {
+  content: "✓ ";
+  font-weight: 700;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* --- Buttons --- */
+
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 2px 9px;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s,
+    color 0.12s;
+}
+
+button:hover,
+.button:hover {
+  background: var(--row-hover);
+  border-color: color-mix(in srgb, var(--border-strong) 60%, var(--text));
+}
+
+button:focus-visible,
+.button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+button.primary,
+.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.primary:hover,
+.button.primary:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--text));
+  border-color: color-mix(in srgb, var(--accent) 86%, var(--text));
+}
+
+/* What sits beside a primary button and matters less: the accent, tinted. */
+button.soft {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+button.soft:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--surface));
+}
+
+/* An icon on its own, such as a row's actions: no frame until pointed at. */
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.ghost:hover {
+  background: var(--row-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+button.danger:hover {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--surface));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+
+button.link {
+  border: none;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+}
+
+button.link:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+button:disabled,
+button:disabled:hover {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
+}
+
+button.ghost:disabled:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+/* Buttons that belong together, joined into one frame. */
+.button-group {
+  display: inline-flex;
+}
+
+.button-group button {
+  border-radius: 0;
+}
+
+.button-group button + button {
+  margin-left: -1px;
+}
+
+.button-group button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.button-group button:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.button-group button:hover {
+  position: relative;
+}
+
+.button-group button:has(.icon):not(:has(:not(.icon))) {
+  padding-inline: 5px;
+}
+
+/* One choice of several, on a track: the one chosen is raised out of it. As
+   tall as a button. */
+.segmented {
+  display: inline-flex;
+  padding: 1px;
+  gap: 1px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.segmented button {
+  padding: 1px 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.segmented button:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    0 1px 2px rgb(0 0 0 / 8%);
+}
+
+/* Something that is on or off. */
+button.toggle[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* --- Tabs --- */
+
+/* The tabs on the left of the row, and the status after them. */
+/* A message too long for what the tabs leave goes onto a line of its own
+   under them, whole: an error has to be read to be acted on. */
+.tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: 2px 0 6px;
+}
+
+.tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 2px;
+  background: color-mix(in srgb, var(--muted) 12%, var(--bg));
+  border-radius: 9px;
+}
+
+.tabs button {
+  border: none;
+  border-radius: 7px;
+  padding: 3px 12px;
+  background: none;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tabs button:hover {
+  background: color-mix(in srgb, var(--surface) 50%, transparent);
+  color: var(--text);
+}
+
+.tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+
+/* How many there are of each, beside its name. */
+.count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabs button[aria-selected="true"] .count {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.empty {
+  margin-top: 8px;
+}
+
+.card.lists {
+  padding-top: 0;
+}
+
+.lists .tabs-bar {
+  margin: 0 -10px 8px;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+}
+
+/* Across the card, edge to edge, rather than a card inside a card. */
+.lists .table-wrap {
+  margin-inline: -10px;
+  border-inline: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.lists #status {
+  margin-left: auto;
+}
+
+/* --- Table --- */
+
+.table-wrap {
+  /* Positioned so that the hidden "actions" heading is clipped with the rest
+     of the table instead of widening the page on a phone. */
+  position: relative;
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+th:first-child,
+td:first-child {
+  padding-left: 10px;
+}
+
+th:last-child,
+td:last-child {
+  padding-right: 8px;
+}
+
+th {
+  padding-block: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+
+th[title] {
+  cursor: help;
+}
+
+tbody tr:hover {
+  background: var(--row-hover);
+}
+
+tr.editing,
+tr.editing:hover {
+  background: var(--editing);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+tr.saving {
+  opacity: 0.6;
+}
+
+/* A field a save found changed meanwhile there too: the cell holds the user's edit. */
+tr.editing td.clash {
+  background: var(--warn-bg);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--warn) 55%, transparent);
+}
+
+.clash-now {
+  display: block;
+  margin-top: 3px;
+  color: var(--warn);
+  font-size: 0.8rem;
+  line-height: 1.25;
+  cursor: help;
+}
+
+/* A row whose entry the reader points at in the calendar -- or, its group
+   folded away, the group's heading -- marked down its edge as well, so it is
+   found in a long list. */
+tbody tr.pointed,
+tbody tr.group-head.pointed {
+  background: var(--accent-soft);
+}
+
+tbody tr.pointed > :first-child {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+/* A group's heading, such as a folder's: the row that folds it away. Its
+   first cell is a header for the rows under it, not a column's heading. */
+tbody tr.group-head,
+tbody tr.group-head:hover {
+  background: var(--surface-2);
+}
+
+tr.group-head th {
+  padding-block: 3px;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  color: inherit;
+  background: none;
+}
+
+.group-toggle {
+  vertical-align: middle;
+  gap: 6px;
+  margin-left: -4px;
+  padding: 1px 4px;
+  font-weight: 650;
+}
+
+/* Framed only when pointed at, as a ghost button is, but what it says is a
+   heading, so in the text's colour rather than a ghost's muted one. */
+button.ghost.group-toggle {
+  color: var(--text);
+}
+
+.group-toggle .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+
+/* What a group holds besides how many, beside its name. */
+.group-summary {
+  vertical-align: middle;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.group-empty td {
+  font-size: 12.5px;
+}
+
+/* What a row is dragged by into another group, such as a task into a
+   folder: its id, with a grip that shows on the row the pointer is over.
+   Only that, so the rest of the row's text can still be selected. The grip
+   keeps its room while hidden, or the column would change width with it. */
+.handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.handle[draggable="true"] {
+  cursor: grab;
+}
+
+.icon.grip {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+tr:hover .handle[draggable="true"] .icon.grip {
+  opacity: 0.8;
+}
+
+tr.dragging {
+  opacity: 0.45;
+}
+
+tbody.drop-target > tr > td,
+tbody.drop-target > tr > th {
+  background: var(--accent-soft);
+}
+
+tbody.drop-target tr.group-head th {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+/* A group's heading has a handle of its own, the grip alone, to drag the
+   group elsewhere among the others; it shows as a row's does. */
+.group-handle {
+  vertical-align: middle;
+  margin-right: 2px;
+}
+
+/* Its arrows, among the heading's buttons, are every other way to move it:
+   always there where there is a touch screen, which cannot drag, even beside
+   a mouse; with a mouse alone, shown as the grip is, on the heading pointed at, or while one has the focus. They
+   keep their room while hidden, or the column would change width with them. */
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  tr.group-head .group-move {
+    opacity: 0;
+  }
+
+  tr.group-head:hover .group-move,
+  tr.group-head:focus-within .group-move {
+    opacity: 1;
+  }
+}
+
+tr.group-head .group-move[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+tr.group-head .group-move[aria-disabled="true"]:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  tr.group-head:not(:hover, :focus-within) .group-move[aria-disabled="true"] {
+    opacity: 0;
+  }
+}
+
+tbody.dragging > tr {
+  opacity: 0.45;
+}
+
+/* Where a group dragged among the others goes: a line along the top of the
+   section it would go above, or along the bottom of the one it would follow. */
+tbody.drop-before > tr:first-child > * {
+  box-shadow: inset 0 3px var(--accent);
+}
+
+tbody.drop-after > tr:last-child > * {
+  box-shadow: inset 0 -3px var(--accent);
+}
+
+tfoot tr.new {
+  background: var(--surface-2);
+}
+
+tfoot tr.new td {
+  border-bottom: none;
+}
+
+tfoot tr.new .id {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.id {
+  color: var(--muted);
+}
+
+/* The name takes whatever width the other columns leave: they keep to their
+   content, and it wraps. */
+.name {
+  width: 100%;
+  font-weight: 600;
+  white-space: normal;
+  min-width: 140px;
+}
+
+.description {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* A value set apart in a cell: a priority, a deadline due or past, an item
+   referred to. Small enough to keep the row as tall as its text. */
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge + .badge {
+  margin-left: 3px;
+}
+
+/* A priority, darker the higher it is, in the accent's one hue. */
+.prio {
+  min-width: 22px;
+  text-align: center;
+}
+
+.prio-1 {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--muted);
+}
+
+.prio-2 {
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+  color: var(--text);
+}
+
+.prio-3 {
+  background: color-mix(in srgb, var(--accent) 42%, var(--surface));
+  color: var(--text);
+}
+
+.prio-4 {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.overdue {
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  color: color-mix(in srgb, var(--danger) 80%, var(--text));
+}
+
+.soon {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.ref {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.skipped {
+  background: color-mix(in srgb, var(--muted) 14%, var(--surface));
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* A routine's kind, in the colour the calendar draws it in. */
+.kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.actions {
+  text-align: right;
+}
+
+/* Small enough not to make the row taller than its text. */
+.actions button {
+  padding: 2px 4px;
+  font-size: 13px;
+  line-height: 18px;
+  vertical-align: middle;
+}
+
+.actions button + button {
+  margin-left: 2px;
+}
+
+.actions .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.actions button.primary {
+  padding-inline: 8px;
+}
+
+/* --- Inputs --- */
+
+input,
+select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 1px 5px;
+  width: 100%;
+}
+
+input::placeholder {
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+input:focus,
+select:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+input[type="number"] {
+  width: 52px;
+  text-align: right;
+}
+
+input[type="time"],
+input[type="checkbox"],
+select {
+  width: auto;
+}
+
+.in-name {
+  min-width: 150px;
+}
+
+/* An item's name and its group, such as a task's folder, side by side in the name's cell. */
+.with-group {
+  display: flex;
+  gap: 4px;
+}
+
+/* It gives way before the name does: always there in the new row once
+   there is a group, it would otherwise widen the name's column on a phone. */
+.in-group {
+  min-width: 72px;
+  max-width: 140px;
+}
+
+.in-datetime {
+  width: auto;
+}
+
+.in-ids {
+  width: 72px;
+}
+
+.repeat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.weekdays {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.weekdays label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.weekdays input {
+  margin: 0;
+}
+
+.in-description {
+  min-width: 160px;
+}
+
+/* A column no item has anything in (Table.tsx): a short heading, a narrow input. */
+.narrow .in-description {
+  width: 90px;
+  min-width: 0;
+}
+
+.table-note {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+/* --- History and dialog --- */
+
+#history {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+#history summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+#history summary:hover {
+  color: var(--text);
+}
+
+/* One run of names that wraps, rather than a line each. */
+#history ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+
+dialog {
+  padding: 18px 20px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 20%);
+  max-width: min(400px, calc(100vw - 32px));
+}
+
+dialog p {
+  margin: 0 0 10px;
+  font-weight: 600;
+}
+
+dialog::backdrop {
+  background: rgb(10 12 9 / 45%);
+}
+
+dialog input {
+  width: auto;
+  padding: 4px 8px;
+}
+
+#folder-name {
+  width: 100%;
+}
+
+/* The settings: as much of the screen as leaves the page showing round it --
+   all of it on a phone -- a section at a time, its list of sections down its
+   side once there is more than one, and the section scrolling on its own. */
+dialog.settings {
+  width: min(1200px, calc(100vw - 64px));
+  height: calc(100dvh - 64px);
+  max-width: none;
+  max-height: none;
+  padding: 14px 18px 16px;
+}
+
+dialog.settings[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.settings-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.settings-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 24px;
+}
+
+.settings-nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 180px;
+}
+
+.settings-nav button {
+  justify-content: flex-start;
+  color: var(--text);
+}
+
+.settings-nav button[aria-current="page"] {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.settings-section {
+  flex: 1;
+  min-width: 0;
+  max-width: 720px;
+  overflow-y: auto;
+}
+
+.settings-section h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+dialog p.settings-kept {
+  margin: 2px 0 8px;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+/* A setting: what it is and what it does, its control at the end of the line. */
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setting-label {
+  font-weight: 600;
+}
+
+.setting-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.setting-error {
+  font-size: 12.5px;
+  color: var(--danger);
+}
+
+.setting-number {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.setting-number input {
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-unit {
+  min-width: 2.5em;
+  color: var(--muted);
+}
+
+/* What was changed last, and its Undo, and what went wrong: under the
+   settings, in the window, where the page's own line under its tabs is out
+   of sight -- and kept at the bottom of the section in sight however far it
+   is scrolled, on a short window or a phone. */
+.settings-notice {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+dialog .settings-notice p {
+  min-height: 1.4em;
+  margin: 0;
+  font-weight: 400;
+}
+
+.settings-notice .link {
+  margin-left: 8px;
+}
+
+.setting input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 600px) {
+  dialog.settings {
+    width: 100vw;
+    height: 100dvh;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+  }
+
+  .settings-main {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: auto;
+  }
+}
+
+/* Why the server refused a folder's name, under the name as typed. */
+.dialog-refused {
+  margin: 6px 0 0;
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.dialog-refused:empty {
+  display: none;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* --- Schedule --- */
+
+.schedule {
+  margin-bottom: 6px;
+  padding: 6px 8px;
+}
+
+/* Only the calendar's controls, on one row when it fits: the way through the
+   days, how many days are shown, the legend, and the button that
+   recalculates, which keeps to the right on whichever row it ends up. What
+   the solve says is in the page's header. */
+.schedule-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: -6px -8px 0;
+  padding: 5px 8px 4px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+}
+
+.schedule-nav,
+.schedule-span,
+.schedule-solve {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.schedule-span {
+  margin-left: auto;
+}
+
+/* The schedule shown is not what the data now holds, or none was worked out:
+   the way to bring it up to date stands out, in the warning's colour. */
+.schedule-solve button.stale {
+  box-shadow: 0 0 0 2px var(--warn);
+}
+
+/* Forced colours drop shadows: the ring is an outline there, dashed, so the
+   focus's own solid one still tells a focused button from one that is not. */
+@media (forced-colors: active) {
+  .schedule-solve button.stale {
+    outline: 2px dashed CanvasText;
+    outline-offset: 2px;
+  }
+
+  .schedule-solve button.stale:focus-visible {
+    outline: 3px solid Highlight;
+  }
+}
+
+.calendar-notes .calendar-legend {
+  flex-wrap: nowrap;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* The days shown, as the calendar's title. */
+.schedule-range {
+  margin-right: 4px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Set on a calendar much taller than the screen, which then scrolls inside
+   itself (Schedule.tsx works out when); one only a little taller grows, and
+   the page scrolls instead. Either way the day names stay in sight. */
+.calendar.scrolls {
+  overflow-y: auto;
+}
+
+.calendar-head,
+.calendar-body {
+  display: grid;
+  grid-template-columns: 36px repeat(var(--days), minmax(0, 1fr));
+}
+
+/* As tall as HEAD_PX in Schedule.tsx, with the line under it. */
+.calendar-head {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--surface);
+}
+
+.calendar-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 3px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Today's name, in a filled pill: the colour alone would be easy to miss.
+   Its padding is inline, so the row is no taller for it. */
+.calendar-head .today .day-label {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.calendar-body {
+  /* Its height, and where everything in it goes, are worked out from the
+     schedule (calendar.ts, buildAxis): not a share of the screen. */
+  position: relative;
+  border-top: 1px solid var(--border);
+}
+
+.calendar-hours {
+  position: relative;
+}
+
+.calendar-hours span {
+  position: absolute;
+  right: 6px;
+  padding-top: 2px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar-day {
+  position: relative;
+  border-left: 1px solid var(--border);
+}
+
+.calendar-day.today {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.calendar-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+/* A stretch with nothing in it on any day shown, drawn as a thin band. */
+.calendar-gap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-block: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--muted) 6%, transparent);
+}
+
+.calendar-empty {
+  margin: 0;
+  padding: 24px 0;
+  text-align: center;
+}
+
+/* Its border and padding are what Schedule.tsx counts as ENTRY_BOX_PX
+   (above and below) and ENTRY_INSET_PX (across), and its name's font is
+   NAME_PX: change them together. The surface-coloured border keeps two
+   entries that meet apart. */
+.entry {
+  position: absolute;
+  overflow: hidden;
+  padding: 1px 4px;
+  border: 1px solid var(--surface);
+  border-left: 3px solid var(--kind);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--kind) var(--tint), var(--surface));
+  font-size: 12px;
+  /* Tight, and the times smaller than the name: the calendar's height is
+     mostly what its entries' text takes. Tighter still when the calendar is
+     short of room (Schedule.tsx, DENSITIES). */
+  line-height: var(--entry-line, 1.2);
+  /* Its own height decides what it has room to say, below. */
+  container-type: size;
+}
+
+/* What the reader points at -- a row or a folder's heading in a table, an
+   entry here -- picked out, and the rest dimmed while any of it is in the
+   days shown. Dimmed by one veil over the days, under what is picked out,
+   rather than each entry made fainter: that would be a few hundred elements
+   restyled and repainted each time the pointer crosses a row. The veil lets
+   the pointer through to the entries under it. What is picked out is marked
+   by a shadow over its border rather than a border of its own, so nothing
+   the calendar measures an entry by moves. */
+.calendar-dim {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  grid-column: 2 / -1;
+  grid-row: 1;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  opacity: 0;
+  transition: opacity 0.12s;
+  pointer-events: none;
+  /* A layer of its own, so fading it in and out is the compositor's alone. */
+  will-change: opacity;
+}
+
+.calendar.pointing .calendar-dim {
+  opacity: 1;
+}
+
+/* Above the veil, as the line of the present moment is; below the days'
+   names, which stay on top as the calendar scrolls. */
+.entry.pointed {
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--kind);
+}
+
+/* A routine's entry asks for it to be skipped when clicked. The focus ring
+   is an outline, which moves nothing the calendar measures; above the veil
+   and the entries beside it, as one pointed at is, so it is seen whole, and
+   below the days' names, which stay on top as the calendar scrolls. */
+.entry[role="button"] {
+  cursor: pointer;
+}
+
+.entry[role="button"]:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* The legend's sample of each kind; the kinds below colour it like an entry. */
+.swatch {
+  width: 14px;
+  height: 12px;
+  border-left: 3px solid var(--kind);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--kind) var(--tint), var(--surface));
+}
+
+.entry-task {
+  --kind: var(--task);
+}
+
+.entry-fixed_routine {
+  --kind: var(--fixed);
+}
+
+.entry-flexible_routine {
+  --kind: var(--flexible);
+}
+
+.entry-time_block {
+  --kind: var(--block);
+  color: var(--muted);
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--block) 18%, var(--surface)) 0 6px,
+    color-mix(in srgb, var(--block) 7%, var(--surface)) 6px 12px
+  );
+}
+
+/* A piece of something that started the day before, or goes on into the next. */
+.entry.continued {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.entry.continues {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.entry-name,
+.entry-time {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.entry-name {
+  font-weight: 600;
+}
+
+/* A task's or a routine's name wraps onto as many lines as Schedule.tsx made
+   room for (--name-lines, at most MAX_NAME_LINES), and no more, so that its
+   times stay in sight -- unless the day is too narrow to break it into words;
+   the tooltip has the rest. */
+.calendar:not(.narrow) .entry:not(.entry-time_block) .entry-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--name-lines, 3);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.entry-id,
+.entry-session,
+.entry-time {
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.entry-time {
+  font-size: var(--time-size, 10.5px);
+}
+
+/* An entry too short to say everything says less, rather than showing half a
+   line; its tooltip still says it all. The heights are of what is inside the
+   border and padding: two lines of text, one, and one at a smaller size. */
+@container (height < 24px) {
+  .entry:not(.inline) .entry-time {
+    display: none;
+  }
+}
+
+/* A name short enough to leave room for its times on the same line has them
+   there, at the end of it (Schedule.tsx measures which do). Should the
+   browser set the name wider than measured, the name is cut, not the times. */
+.entry.inline {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.entry.inline .entry-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.entry.inline .entry-time {
+  flex-shrink: 0;
+}
+
+@container (height < 14px) {
+  .entry-name {
+    font-size: 10px;
+    line-height: 1;
+  }
+}
+
+@container (height < 10px) {
+  .entry-name {
+    display: none;
+  }
+}
+
+.calendar-past {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+  pointer-events: none;
+}
+
+.calendar-now {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  border-top: 2px solid var(--now);
+  pointer-events: none;
+}
+
+.calendar-now::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--now);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+/* What did not fit, and the legend at the end of the same line. */
+.calendar-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+
+.calendar-notes .warning {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.calendar-notes p {
+  margin: 0;
+}
+
+.calendar-notes .warning span + span {
+  margin-left: 12px;
+}
+
+.calendar-notes .icon {
+  width: 13px;
+  height: 13px;
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
+.calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+
+.calendar-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.warning {
+  color: var(--danger);
+}
+
+/* --- Timer panel and the page around it --- */
+
+/* The panel beside the calendar, or folded away into its toolbar, which
+   leaves the calendar the whole width; the tables go below both, across it. The panel is as tall as the calendar
+   and its contents stay in sight while the page scrolls past it. Narrower than
+   the breakpoint (App.tsx has the same one) it goes above the calendar instead. */
+.workspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.workspace.panel-closed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace .schedule {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+/* The timer, a card like the calendar beside it, in the page's own colours. */
+.panel {
+  padding: 8px 10px;
+}
+
+.panel-body {
+  position: sticky;
+  top: 6px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.panel h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.panel p {
+  margin: 0;
+}
+
+.panel-toggle {
+  padding: 2px 4px;
+}
+
+.panel-task {
+  margin: 8px 0 8px;
+}
+
+.panel-when {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Whether the session it times is going on now or comes next. */
+.chip {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.chip.now {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--surface));
+  color: var(--accent);
+}
+
+.panel-when,
+.panel-facts {
+  font-size: 12.5px;
+}
+
+.panel-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.panel-name .muted {
+  font-weight: 400;
+}
+
+.panel-clock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 0 6px;
+}
+
+/* Start, resume or pause: round, and the one thing to press. */
+.panel .panel-run {
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.panel-run .icon.filled {
+  width: 16px;
+  height: 16px;
+}
+
+.panel .panel-clock {
+  margin: 0;
+  font-size: 38px;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel .panel-clock.running {
+  color: var(--accent);
+}
+
+.panel .panel-clock.finished {
+  color: var(--danger);
+  font-size: 24px;
+}
+
+/* How much of what it was set to the timer has counted. */
+.panel-progress {
+  height: 5px;
+  margin: 0 0 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.panel-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 0.4s;
+}
+
+.panel-progress.finished span {
+  background: var(--danger);
+}
+
+.panel-set {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.panel-set-label {
+  flex-shrink: 0;
+  width: 46px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Less, the minutes, more: one frame, the unit inside the field. */
+.stepper {
+  display: inline-flex;
+}
+
+.stepper button {
+  padding: 2px 6px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper button:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.stepper button:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.panel-set .stepper label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: -1px;
+  padding-right: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.panel-set .stepper label:focus-within {
+  position: relative;
+  border-color: var(--accent);
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* Three digits, MAX_MIN's, and no more: "min" beside it, and a Log button
+   after, still fit in the panel's width. */
+.panel-set input {
+  width: 36px;
+  padding: 1px 2px 1px 4px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+
+.panel-set input::-webkit-inner-spin-button,
+.panel-set input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.panel-set input:focus {
+  outline: none;
+}
+
+.panel-set > button {
+  margin-left: auto;
+}
+
+/* Minutes logged by hand, set apart from the timer. */
+.panel-log {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding-left: 50px;
+}
+
+/* Folded away: the button that opens it and the time left, at the start of
+   the calendar's toolbar (Schedule.tsx keeps the place for it). */
+.timer-slot:empty {
+  display: none;
+}
+
+.panel-folded {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 6px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
+}
+
+.panel-folded .panel-toggle {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.panel-folded-time {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-folded-time.running {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@media (max-width: 759px) {
+  main {
+    padding: 4px;
+  }
+
+  .card,
+  .schedule {
+    padding: 6px;
+  }
+
+  .schedule-bar {
+    margin-inline: -6px;
+    padding-inline: 6px;
+  }
+
+  .lists .tabs-bar {
+    margin-inline: -6px;
+    padding-inline: 6px;
+  }
+
+  .lists .table-wrap {
+    margin-inline: -6px;
+  }
+
+  /* On a phone the button that recalculates says it by its icon and
+     tooltip only, which keeps it on the row of the other controls. */
+  .schedule-solve .label {
+    display: none;
+  }
+
+  .schedule-solve button {
+    padding-inline: 6px;
+  }
+
+  .brand {
+    display: none;
+  }
+
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panel-body {
+    position: static;
+  }
+}

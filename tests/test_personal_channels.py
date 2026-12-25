@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,6 +118,20 @@ class TestPersonalChannelRegistry(unittest.TestCase):
         self.registry.save(data)
 
         self.assertEqual(list(self.registry.iter_display_channels()), [(1, 5001)])
+
+    def test_iter_display_entries_hands_each_entry_out_with_its_channel_from_one_read(self):
+        self.registry.register(1, 111, 5001, 5002)
+        data = self.registry.load()
+        data["1"]["kept"] = True
+        data["2"] = {"guild_id": 111, "management_channel_id": 7002}
+        self.registry.save(data)
+
+        with mock.patch.object(self.registry, "load", wraps=self.registry.load) as load:
+            entries = list(self.registry.iter_display_entries())
+
+        self.assertEqual([(owner, channel) for owner, channel, _ in entries], [(1, 5001)])
+        self.assertTrue(entries[0][2]["kept"])
+        load.assert_called_once()
 
     def test_iter_management_channels_skips_entries_without_one(self):
         self.registry.register(1, 111, 5001, 5002)

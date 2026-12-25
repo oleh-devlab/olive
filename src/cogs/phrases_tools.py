@@ -7,6 +7,7 @@ from disnake.ext import commands
 from settings import guilds
 
 import core.cache
+from core.json_file import write_json
 from core.utils import get_phrases
 
 
@@ -102,8 +103,7 @@ class PhrasesTools(commands.Cog):
 
             current[last_key] = new_val
 
-            with open("phrases.json", "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=4)
+            write_json("phrases.json", data, ensure_ascii=False, indent=4)
 
             # Diff
             old_str = str(old_val)

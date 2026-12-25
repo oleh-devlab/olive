@@ -42,8 +42,12 @@ class PersonalChannelLoopCog(commands.Cog):
 
         # `tasks.Loop` is a descriptor that clones itself on first attribute
         # access, so the interval stays bound to this instance only.
-        self.main_loop.change_interval(seconds=getattr(settings, self.interval_setting, self.default_interval))
+        self.main_loop.change_interval(seconds=self.interval())
         self.main_loop.start()
+
+    def interval(self) -> float:
+        """Seconds between ticks: the operator's `interval_setting`, unless a module works it out itself."""
+        return getattr(settings, self.interval_setting, self.default_interval)
 
     def cog_unload(self):
         self.main_loop.cancel()
@@ -51,9 +55,18 @@ class PersonalChannelLoopCog(commands.Cog):
     # The interval here is a placeholder — `__init__` overrides it per instance.
     @tasks.loop(seconds=3600)
     async def main_loop(self):
-        for _, channel_id in self.registry.iter_display_channels():
+        # The registry read once a tick, and each owner's entry handed to `due`:
+        # a module's settings are kept there, and would otherwise be read from
+        # the file again for every owner, on every tick.
+        for owner_id, channel_id, entry in self.registry.iter_display_entries():
+            if not self.due(owner_id, entry):
+                continue
             self.bot.dispatch(self.update_event, channel_id)
             await asyncio.sleep(self.dispatch_pause)
+
+    def due(self, owner_id: int, entry: dict) -> bool:
+        """Whether this tick is one for this owner, whose registry entry is `entry`: every tick is, unless a module says otherwise."""
+        return True
 
     async def prepare(self):
         """Hook for whatever a module needs done before the first dispatch."""

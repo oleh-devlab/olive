@@ -88,7 +88,16 @@ schedule_default_priority = 1
 schedule_default_max_chunk_min = 45
 schedule_default_break_min = 15
 schedule_compute_workers = 1
-schedule_loop_update_seconds = 600
+# When a schedule is solved again on its own is each user's to set (/schedule_channel
+# recalculation, or the page's settings); these are what a user who has not set it gets.
+schedule_default_recalculate_on_change = False  # as soon as their data or solver settings change
+schedule_default_recalculate_on_timer = True    # when the bot starts, and every so many seconds after
+schedule_loop_update_seconds = 600              # how many: the timer of a user who has not set one
+# The shortest and longest timer a user may set. The loop looks this often for timers
+# that came round, so a timer comes round at the look nearest to it, up to half this
+# early or late. Never below 60; a value the bot does not use as written is logged at start.
+schedule_min_recalculate_seconds = 300
+schedule_max_recalculate_seconds = 86400
 schedule_max_planning_days = 60
 schedule_max_compute_timeout = 15.0
 schedule_default_packer_timeout = 3.0
@@ -98,7 +107,21 @@ schedule_skipped_routine_collapse_threshold = 3
 schedule_max_tasks_per_user = 100
 schedule_max_routines_per_user = 20
 schedule_max_timeblocks_per_user = 50
+schedule_max_folders_per_user = 30
 schedule_max_channels_per_guild = 5
+
+# --- Shedry, the schedule web editor ---
+# A page where the owner of a schedule channel edits their tasks, routines and time blocks as tables,
+# signed in with Discord. The bot serves it itself on host:port; `base_url` is
+# the address the browser sees (normally a reverse proxy or a tunnel in front of
+# that port), and `<base_url>/oauth/callback` has to be registered as a redirect
+# of the bot's application in the Discord developer portal. It also needs
+# `discord_oauth` in tokens.json. Leave `base_url` empty and the server never starts.
+# See docs/schedule-web.md.
+schedule_web_base_url = ""
+schedule_web_host = "127.0.0.1"
+schedule_web_port = 8080
+schedule_web_session_days = 30
 
 # --- Inflation Settings ---
 # <integer_server_id>: <category_id> — where personal inflation channels are created.

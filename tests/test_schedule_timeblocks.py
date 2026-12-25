@@ -33,7 +33,7 @@ from modules.schedule_validators import (  # noqa: E402
     validate_timeblock_creation_data,
     validate_timeblock_update_data,
 )
-from modules.schedule_exceptions import ScheduleValidationError  # noqa: E402
+from modules.schedule_exceptions import ScheduleItemNotFoundError, ScheduleValidationError  # noqa: E402
 from core.time_utils import tz  # noqa: E402
 from scripts.migrate_timeblock_repeat import migrate_block, migrate_data_dir  # noqa: E402
 
@@ -65,20 +65,20 @@ class TestSerialization(unittest.TestCase):
     """What a stored block looks like, and what comes back out of it."""
 
     def test_a_daily_block_is_written_as_a_repeat_word(self):
-        d = schedule_provider._timeblock_to_dict(TimeBlock(start=START, end=END, daily=True, id=1))
+        d = schedule_provider.timeblock_to_dict(TimeBlock(start=START, end=END, daily=True, id=1))
         self.assertEqual(d["repeat"], "daily")
         self.assertNotIn("daily", d)
 
     def test_a_one_time_block_is_written_as_once(self):
-        d = schedule_provider._timeblock_to_dict(TimeBlock(start=START, end=END, daily=False, id=1))
+        d = schedule_provider.timeblock_to_dict(TimeBlock(start=START, end=END, daily=False, id=1))
         self.assertEqual(d["repeat"], "once")
 
     def test_only_a_weekly_block_stores_weekdays(self):
-        weekly = schedule_provider._timeblock_to_dict(TimeBlock(start=START, end=END, weekdays=[1, 3], id=2))
+        weekly = schedule_provider.timeblock_to_dict(TimeBlock(start=START, end=END, weekdays=[1, 3], id=2))
         self.assertEqual(weekly["repeat"], "weekly")
         self.assertEqual(weekly["weekdays"], [1, 3])
 
-        daily = schedule_provider._timeblock_to_dict(TimeBlock(start=START, end=END, daily=True, id=3))
+        daily = schedule_provider.timeblock_to_dict(TimeBlock(start=START, end=END, daily=True, id=3))
         self.assertNotIn("weekdays", daily)
 
     def test_a_block_survives_the_round_trip(self):
@@ -88,7 +88,7 @@ class TestSerialization(unittest.TestCase):
             TimeBlock(start=START, end=END, weekdays=[0, 2, 4], name="gym", id=3),
         ):
             with self.subTest(repeat=block_repeat(block)):
-                back = schedule_provider._dict_to_timeblock(schedule_provider._timeblock_to_dict(block))
+                back = schedule_provider._dict_to_timeblock(schedule_provider.timeblock_to_dict(block))
                 self.assertEqual(block_repeat(back), block_repeat(block))
                 self.assertEqual(back.weekdays, block.weekdays)
                 self.assertEqual((back.start, back.end, back.name, back.id), (START, END, block.name, block.id))
@@ -119,11 +119,11 @@ class TestValidation(unittest.TestCase):
 
     def test_a_weekly_block_keeps_its_days(self):
         block = validate_timeblock_creation_data("18:00", "20:00", "weekly", "gym", [0, 2])
-        self.assertEqual(block.weekdays, [0, 2])
-        self.assertFalse(block.daily)
+        self.assertEqual(block["weekdays"], [0, 2])
+        self.assertFalse(block["daily"])
 
     def test_a_daily_block_needs_no_days(self):
-        self.assertTrue(validate_timeblock_creation_data("18:00", "20:00", "daily").daily)
+        self.assertTrue(validate_timeblock_creation_data("18:00", "20:00", "daily")["daily"])
 
     def test_weekly_without_days_is_refused(self):
         with self.assertRaises(ScheduleValidationError):
@@ -142,10 +142,6 @@ class TestValidation(unittest.TestCase):
         with self.assertRaises(ScheduleValidationError) as caught:
             validate_timeblock_creation_data("18:00", "20:00", "monthly")
         self.assertIn("Repeat must be", str(caught.exception))
-
-    def test_a_block_crossing_midnight_still_ends_after_it_starts(self):
-        block = validate_timeblock_creation_data("23:00", "01:00", "weekly", "", [4])
-        self.assertGreater(block.end, block.start)
 
 
 class TestUpdateValidation(unittest.TestCase):
@@ -170,7 +166,7 @@ class TestUpdateValidation(unittest.TestCase):
     def test_moving_one_end_keeps_the_other(self):
         updates = validate_timeblock_update_data(self._block(), start_time_str="17:00")
         self.assertEqual(updates["start"].hour, 17)
-        self.assertEqual(updates["end"].hour, END.hour)
+        self.assertNotIn("end", updates)
 
     def test_a_bare_time_stays_on_the_day_the_block_is_already_on(self):
         # Not today's, which would leave the two ends on different dates and be
@@ -183,15 +179,6 @@ class TestUpdateValidation(unittest.TestCase):
             self._block(), start_time_str="30.08.2026 09:00", end_time_str="30.08.2026 10:00"
         )
         self.assertEqual(updates["start"].date(), datetime.date(2026, 8, 30))
-
-    def test_an_end_that_would_land_before_the_start_moves_past_midnight(self):
-        # The same reading the creation validator gives a bare "23:00"-"01:00".
-        updates = validate_timeblock_update_data(self._block(), end_time_str="01:00")
-        self.assertGreater(updates["end"], updates["start"])
-
-    def test_a_stated_date_before_the_start_is_refused_rather_than_moved(self):
-        with self.assertRaises(ScheduleValidationError):
-            validate_timeblock_update_data(self._block(), end_time_str="27.08.2026 19:00")
 
     def test_naming_days_makes_a_block_weekly(self):
         updates = validate_timeblock_update_data(self._block(daily=True), weekdays=[1, 3])
@@ -311,7 +298,7 @@ class TestProviderStoresWhatItIsGiven(unittest.TestCase):
             mock.patch.object(schedule_provider, "get_data_dir", return_value=Path(tmp)),
         ):
             provider = schedule_provider.ScheduleProvider()
-            provider.add_time_block(42, TimeBlock(start=START, end=END, weekdays=[1, 3], name="gym"))
+            provider.add_time_block(42, dict(start=START, end=END, weekdays=[1, 3], name="gym"))
 
             stored = json.loads((Path(tmp) / "42_schedule.json").read_text(encoding="utf-8"))
             self.assertEqual(stored["time_blocks"][0]["repeat"], "weekly")
@@ -337,22 +324,46 @@ class TestProviderEditsInPlace(unittest.TestCase):
         path = Path(self._tmp.name) / "42_schedule.json"
         return json.loads(path.read_text(encoding="utf-8"))["time_blocks"]
 
+    def _edited(self, **typed) -> TimeBlock:
+        """A block edited as `/timeblock edit` edits one: what was typed, read over the block."""
+        block_id = self.provider.add_time_block(42, {"start": START.replace(tzinfo=tz), "end": END.replace(tzinfo=tz)})
+        block = self.provider.get_time_block(42, block_id)
+        return self.provider.update_time_block(42, block_id, validate_timeblock_update_data(block, **typed))
+
+    def test_an_end_that_would_land_before_the_start_moves_past_midnight(self):
+        # The same reading a new block's bare "23:00"-"01:00" is given.
+        block = self._edited(end_time_str="01:00")
+        self.assertGreater(block.end, block.start)
+        self.assertEqual(block.end.date(), START.date() + datetime.timedelta(days=1))
+
+    def test_a_stated_date_before_the_start_is_refused_rather_than_moved(self):
+        with self.assertRaises(ScheduleValidationError):
+            self._edited(end_time_str="27.08.2026 19:00")
+
+    def test_a_block_crossing_midnight_still_ends_after_it_starts(self):
+        # Typed as two bare times on one day: the provider reads it as a night.
+        typed = validate_timeblock_creation_data("23:00", "01:00", "weekly", "", [4])
+        block = self.provider.get_time_block(42, self.provider.add_time_block(42, typed))
+        self.assertGreater(block.end, block.start)
+
     def test_an_unknown_id_is_reported_rather_than_written(self):
-        self.assertFalse(self.provider.edit_time_block(42, 99, name="nope"))
+        with self.assertRaises(ScheduleItemNotFoundError):
+            self.provider.update_time_block(42, 99, {"name": "nope"})
 
     def test_a_renamed_block_keeps_its_id_and_its_hours(self):
-        block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True, name="gym"))
-        self.assertTrue(self.provider.edit_time_block(42, block_id, name="climbing"))
+        block_id = self.provider.add_time_block(42, dict(start=START, end=END, daily=True, name="gym"))
+        self.assertEqual(self.provider.update_time_block(42, block_id, {"name": "climbing"}).name, "climbing")
 
         (stored,) = self._stored()
         self.assertEqual((stored["id"], stored["name"], stored["repeat"]), (block_id, "climbing", "daily"))
-        self.assertEqual(stored["start"], START.isoformat())
+        # Given without an offset, a bound is in the bot's own timezone, and stored saying so.
+        self.assertEqual(stored["start"], START.replace(tzinfo=tz).isoformat())
 
     def test_a_block_made_weekly_stops_claiming_to_be_daily(self):
         # setattr alone would leave both fields set: only __post_init__ clears
         # `daily`, which is why the provider rebuilds the block.
-        block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True))
-        self.provider.edit_time_block(42, block_id, weekdays=[1, 3], daily=False)
+        block_id = self.provider.add_time_block(42, dict(start=START, end=END, daily=True))
+        self.provider.update_time_block(42, block_id, {"weekdays": [1, 3], "daily": False})
 
         (stored,) = self._stored()
         self.assertEqual(stored["repeat"], "weekly")
@@ -362,24 +373,24 @@ class TestProviderEditsInPlace(unittest.TestCase):
         self.assertFalse(block.daily)
 
     def test_a_block_made_daily_stops_storing_weekdays(self):
-        block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, weekdays=[1, 3]))
-        self.provider.edit_time_block(42, block_id, weekdays=None, daily=True)
+        block_id = self.provider.add_time_block(42, dict(start=START, end=END, weekdays=[1, 3]))
+        self.provider.update_time_block(42, block_id, {"weekdays": None, "daily": True})
 
         (stored,) = self._stored()
         self.assertEqual(stored["repeat"], "daily")
         self.assertNotIn("weekdays", stored)
 
     def test_editing_one_block_leaves_its_neighbours_alone(self):
-        first = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True, name="one"))
-        second = self.provider.add_time_block(42, TimeBlock(start=START, end=END, daily=True, name="two"))
-        self.provider.edit_time_block(42, first, name="edited")
+        first = self.provider.add_time_block(42, dict(start=START, end=END, daily=True, name="one"))
+        second = self.provider.add_time_block(42, dict(start=START, end=END, daily=True, name="two"))
+        self.provider.update_time_block(42, first, {"name": "edited"})
 
         stored = self._stored()
         self.assertEqual([b["id"] for b in stored], [first, second])
         self.assertEqual([b["name"] for b in stored], ["edited", "two"])
 
     def test_a_block_is_found_by_its_id(self):
-        block_id = self.provider.add_time_block(42, TimeBlock(start=START, end=END, name="gym"))
+        block_id = self.provider.add_time_block(42, dict(start=START, end=END, name="gym"))
         self.assertEqual(self.provider.get_time_block(42, block_id).name, "gym")
         self.assertIsNone(self.provider.get_time_block(42, 99))
 

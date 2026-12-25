@@ -4,6 +4,8 @@ import os
 
 import disnake
 
+from core.json_file import write_json
+
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "webhooks_config.json"
@@ -27,17 +29,10 @@ class WebhookManager:
         return {}
 
     def _save_config(self):
-        temp_path = CONFIG_PATH + ".tmp"
         try:
-            with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=4)
-            os.replace(temp_path, CONFIG_PATH)
+            write_json(CONFIG_PATH, self.config, indent=4)
         except Exception as e:
             logger.error(f"Error saving config: {e}")
-            try:
-                os.remove(temp_path)
-            except OSError as cleanup_error:
-                logger.debug("Failed to remove temp file %s: %s", temp_path, cleanup_error)
 
     async def get_or_create_webhook(self, bot, channel: disnake.TextChannel):
         """

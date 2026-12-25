@@ -1,17 +1,17 @@
 import logging
+from collections.abc import Callable
 from datetime import date as date_type
-from datetime import datetime
 
 import disnake
-import settings
 from disnake.ext import commands
 
+from cogs.schedule.loop import update_interval
 from core import cache
 from core.paged_message import Page, PageSource, PaginationView, blank_buttons, ensure_controller
-from core.time_utils import tz
 from core.utils import get_phrases
-from modules.schedule_engine import solve_schedule
-from modules.schedule_models import SolvedSchedule
+from modules.schedule_engine import get_solved_schedule
+from modules.schedule_exceptions import ScheduleValidationError
+from modules.schedule_models import NOT_CALCULATED, SolvedSchedule
 from modules.schedule_pagination import (
     MESSAGE_LIMIT,
     SchedulePage,
@@ -21,7 +21,7 @@ from modules.schedule_pagination import (
     paginate_days,
     trim_to_whole_lines,
 )
-from modules.schedule_provider import ScheduleProvider
+from modules.schedule_provider import ScheduleProvider, on_schedule_change, timer_is_exact
 from modules.schedule_timeline import group_into_days
 
 logger = logging.getLogger(__name__)
@@ -40,20 +40,55 @@ DEFAULT_PAGE_FORMAT = (
     "`{formatted_time} UTC+2` | `Calculated in {perf_time:.4f}s`\n"
     "`Status: {status_text}`\n"
     "`The minimum planning horizon is {planning_days} days.`\n"
-    "*(Auto-updates every {update_mins} min)*\n\n"
+    "*({update_text})*\n\n"
     "**Schedule (Page {current_page}/{max_pages}):**\n```text\n{page_content}\n```"
 )
 NO_ITEMS_TEXT = (
     "You don't have any tasks or routines yet. " "Use `/task add` or `/routine add_flexible` to add your first items."
 )
+NOT_CALCULATED_TEXT = (
+    "Your schedule has not been calculated since the bot started: it is not recalculated on a timer. "
+    "Press Refresh below to calculate it."
+)
+OUTDATED_NOTE = "\n**Your data changed after this calculation.** Press Refresh below to recalculate."
+# An out-of-date schedule with nothing in it is not one of a user with nothing to plan:
+# what they just added is what it does not show.
+OUTDATED_EMPTY_TEXT = "Nothing was planned when your schedule was last calculated."
+# Stands for the time of a solve there has not been: the time of showing would
+# change the text, and so edit the message, at every redraw.
+NO_SOLVE_TIME = "--.--.---- --:--:--"
+
+
+def minutes(seconds: float) -> str:
+    """A timer in minutes as the header says it: whole when it is, else to a tenth -- 450 s is 7.5, not 8."""
+    value = seconds / 60
+    return str(round(value)) if value == round(value) else f"{value:.1f}"
+
+
+def update_text(update_seconds: float | None, after_changes: bool) -> str:
+    """When the schedule is recalculated on its own, as the user set it: on a timer, after changes, both or neither.
+
+    "About" a timer the loop cannot keep to the second (`timer_is_exact`).
+    """
+    every = f"every {minutes(update_seconds)} min" if update_seconds else ""
+    if update_seconds and not timer_is_exact(update_seconds):
+        every = "about " + every
+    if update_seconds and after_changes:
+        return f"Recalculated after each change and {every}"
+    if update_seconds:
+        return f"Auto-updates {every}"
+    if after_changes:
+        return "Recalculated after each change"
+    return "Recalculated when you press Refresh"
 
 
 class SchedulePageSource(PageSource):
     """
     Pages of one user's computed schedule.
 
-    Building a page means running the CP-SAT solver, which is why the controller
-    refuses to start a second build while one is in flight.
+    Building a page can mean running the CP-SAT solver — whenever the user's
+    data has changed since the last solve, or a solve is forced — which is why
+    the controller refuses to start a second build while one is in flight.
     """
 
     # Both strings are load-bearing: `message_type` finds the existing message in
@@ -62,21 +97,38 @@ class SchedulePageSource(PageSource):
     view_prefix = "schedule"
     phrases_section = "schedule"
 
+    def __init__(self, update_interval: Callable[[int], float | None] = lambda user_id: None):
+        # How often the user's schedule is solved again on its own, in seconds,
+        # asked each time a page is drawn: None while nothing does.
+        self.update_interval = update_interval
+
     def phrases(self, guild_id: int | None) -> dict:
         return get_phrases(guild_id).get(self.phrases_section, {})
 
-    async def build_pages(self, user_id: int, guild_id: int | None) -> list[Page]:
-        schedule = await solve_schedule(user_id)
+    async def build_pages(self, user_id: int, guild_id: int | None, force: bool = False) -> list[Page]:
+        schedule = await get_solved_schedule(user_id, force=force)
         phrases = self.phrases(guild_id)
 
         # What a page can hold is what Discord's limit leaves once the frame
         # around it is paid for — priced by rendering that frame empty.
-        cost = frame_cost(self._render(phrases, "", 1, 1, schedule), self.header(guild_id))
+        update_seconds = self.update_interval(user_id)
+        after_changes = provider.recalculation_settings(user_id)["recalculate_on_change"]
+        cost = frame_cost(
+            self._render(phrases, "", 1, 1, schedule, update_seconds, after_changes), self.header(guild_id)
+        )
         notes = build_notes(schedule.skipped_task_ids, schedule.skipped_routines, cost)
 
         days = group_into_days(schedule.items)
         schedule_pages = paginate_days(days, page_char_limit(cost + len(notes))) or [
-            SchedulePage(content=NO_ITEMS_TEXT)
+            SchedulePage(
+                content=(
+                    phrases.get("not_calculated_text", NOT_CALCULATED_TEXT)
+                    if schedule.status == NOT_CALCULATED
+                    else (
+                        phrases.get("outdated_empty_text", OUTDATED_EMPTY_TEXT) if schedule.outdated else NO_ITEMS_TEXT
+                    )
+                )
+            )
         ]
 
         # Every page draws the same number of skip buttons — what the busiest
@@ -86,7 +138,16 @@ class SchedulePageSource(PageSource):
 
         return [
             Page(
-                content=self._render(phrases, schedule_page.content, index + 1, len(schedule_pages), schedule, notes),
+                content=self._render(
+                    phrases,
+                    schedule_page.content,
+                    index + 1,
+                    len(schedule_pages),
+                    schedule,
+                    update_seconds,
+                    after_changes,
+                    notes,
+                ),
                 meta={
                     "routine_ids": schedule_page.routine_ids,
                     "date": schedule_page.date,
@@ -103,23 +164,35 @@ class SchedulePageSource(PageSource):
         current_page: int,
         max_pages: int,
         schedule: SolvedSchedule,
+        update_seconds: float | None,
+        after_changes: bool,
         notes: str = "",
     ) -> str:
         """One page's message text. Called with an empty body to price the frame."""
-        update_seconds = getattr(settings, "schedule_loop_update_seconds", None)
+
+        # The time the schedule was solved, not shown: a page built from the last
+        # solve would otherwise claim to be newer than it is.
+        computed_at = schedule.computed_at
 
         content = phrases.get("schedule_page_format", DEFAULT_PAGE_FORMAT).format(
-            formatted_time=datetime.now(tz).strftime("%d.%m.%Y %H:%M:%S"),
+            formatted_time=computed_at.strftime("%d.%m.%Y %H:%M:%S") if computed_at else NO_SOLVE_TIME,
             current_page=current_page,
             max_pages=max_pages,
             page_content=body,
             planning_days=schedule.planning_days,
             perf_time=schedule.solve_time,
             status_text=schedule.status,
-            update_mins=str(update_seconds // 60) if update_seconds else "N/A",
+            # `update_mins` is for a `schedule_page_format` written before `update_text`.
+            update_mins=minutes(update_seconds) if update_seconds else "N/A",
+            update_text=update_text(update_seconds, after_changes),
         )
 
         content += notes
+
+        # Below the rest, where it is read after the schedule it is about: what
+        # is shown is not what the user's data now holds.
+        if schedule.outdated:
+            content += phrases.get("outdated_note", OUTDATED_NOTE)
 
         # Only an over-long frame can get here — the body was measured against
         # it. Discord would refuse the edit outright and leave the channel on a
@@ -183,13 +256,28 @@ class SchedulePageSource(PageSource):
 class ScheduleUI(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.source = SchedulePageSource()
+        self.source = SchedulePageSource(update_interval=lambda user_id: update_interval(bot, user_id))
 
     async def cog_load(self):
         # Persistent view: the pager keeps working across restarts. The skip
         # buttons cannot be registered this way — their custom_ids carry a
         # routine id and a date — so they go through the listener below.
         self.bot.add_view(PaginationView.for_source(SchedulePageSource))
+        # Every write that changes what the message shows, whoever made it,
+        # redraws it: the one place this is done.
+        self.stop_listening = on_schedule_change(self.redraw)
+
+    def cog_unload(self):
+        stop_listening = getattr(self, "stop_listening", None)
+        self.stop_listening = None
+        if stop_listening is not None:
+            stop_listening()
+
+    def redraw(self, user_id: int):
+        """Aims the update at the user's schedule channel, where the message is -- not where they wrote from."""
+        channel_id = provider.get_schedule_channel_id(user_id)
+        if channel_id:
+            self.bot.dispatch("schedule_update", channel_id)
 
     @commands.Cog.listener("on_button_click")
     async def handle_skip_button(self, interaction: disnake.MessageInteraction):
@@ -218,44 +306,37 @@ class ScheduleUI(commands.Cog):
         except Exception as e:
             logger.debug("Failed to defer skip-routine interaction: %s", e)
 
+        # The button that was just used is greyed out first, so it cannot be
+        # pressed twice -- and before the skip, whose redraw of the message
+        # (`on_schedule_change`, solved again or marked out of date as the user
+        # chose) would otherwise race this edit and could lose to it.
+        current_view = controller.last_view
+        if current_view:
+            for child in current_view.children:
+                if getattr(child, "custom_id", None) == custom_id:
+                    child.disabled = True
+                    break
+            try:
+                await interaction.edit_original_response(view=current_view)
+            except Exception as e:
+                logger.debug("Failed to grey out the skip button: %s", e)
+
+        # A day's button only ever skips further (`only_later`): the message may
+        # be from before a longer skip, made from the page or the agent while
+        # it was greyed out above, and that skip is left as it is. The provider
+        # reads and writes the routine with nothing in between.
         user_id = controller.user_id
-        current_routine = provider.get_routine(user_id, routine_id)
-        if not current_routine:
+        try:
+            skipped = provider.skip_routine(user_id, routine_id, resume_after_date, only_later=True)
+        except ScheduleValidationError as e:
+            logger.info(f"[User {user_id}] Skip button for routine {routine_id} left it as it is: {e}")
+            await self.send_followup(interaction, str(e))
+            return
+
+        if not skipped:
             await self.send_followup(interaction, f"Routine {routine_id} not found.")
             return
-
-        current_resume = getattr(current_routine, "resume_after", None)
-        if current_resume and current_resume > resume_after_date:
-            logger.info(
-                f"[User {user_id}] Routine {routine_id} skip ignored in UI: "
-                f"current resume_after ({current_resume}) is later than requested ({resume_after_date})"
-            )
-            await self.send_followup(
-                interaction, f"Routine is already skipped until {current_resume.strftime('%d.%m.%Y')}."
-            )
-            return
-
-        provider.skip_routine(user_id, routine_id, resume_after_date)
-
-        current_view = controller.last_view
-        if not current_view:
-            await self.send_followup(interaction, "View state not found, wait for update.")
-            return
-
-        # The schedule is not recomputed here — the next tick does that. Only the
-        # button that was just used is greyed out, so it cannot be pressed twice.
-        for child in current_view.children:
-            if getattr(child, "custom_id", None) == custom_id:
-                child.disabled = True
-                break
-
-        try:
-            await interaction.edit_original_response(view=current_view)
-            await interaction.followup.send(
-                f"Routine {routine_id} skipped. The schedule will recalculate shortly.", ephemeral=True
-            )
-        except Exception as e:
-            logger.debug("Failed to update message after skipping a routine: %s", e)
+        await self.send_followup(interaction, f"Routine {routine_id} skipped.")
 
     async def send_followup(self, interaction: disnake.MessageInteraction, text: str):
         try:
@@ -265,12 +346,21 @@ class ScheduleUI(commands.Cog):
 
     @commands.Cog.listener("on_schedule_update")
     async def handle_schedule_update(self, channel_id: int):
+        """The user's data changed: the next build solves again only if it has to."""
+        await self.rebuild(channel_id, force=False)
+
+    @commands.Cog.listener("on_schedule_tick")
+    async def handle_schedule_tick(self, channel_id: int):
+        """Time has moved on, which the data cannot show: solve again regardless."""
+        await self.rebuild(channel_id, force=True)
+
+    async def rebuild(self, channel_id: int, force: bool):
         controller = cache.channel_states.get(channel_id)
         if not controller:
             logger.debug("No controller for channel %s yet; skipping update.", channel_id)
             return
 
-        await controller.refresh(rebuild=True)
+        await controller.refresh(rebuild=True, force=force)
 
     @commands.Cog.listener("on_schedule_init")
     async def handle_schedule_init(self, channel: disnake.TextChannel, user_id: int):

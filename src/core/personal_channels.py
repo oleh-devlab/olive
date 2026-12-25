@@ -9,14 +9,13 @@ Deliberately free of `settings` and of any module's phrases: paths, limits and
 categories are passed in, so this module is unit-testable without the bot.
 """
 
-import contextlib
 import json
 import logging
-import os
 from pathlib import Path
 
 import disnake
 
+from core.json_file import write_json
 from core.utils import format_phrase
 
 logger = logging.getLogger(__name__)
@@ -80,17 +79,11 @@ class PersonalChannelRegistry:
         """Write the registry, replacing it atomically."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Losing this file loses every user's channels, so the new content lands
-        # in a temporary file first and replaces the old one in one step.
-        temp_path = self.path.with_suffix(self.path.suffix + ".tmp")
+        # Losing this file loses every user's channels, so it is never left half written.
         try:
-            with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4)
-            os.replace(temp_path, self.path)
+            write_json(self.path, data, indent=4)
         except OSError as e:
             logger.error(f"Error saving {self.path}: {e}")
-            with contextlib.suppress(OSError):
-                os.remove(temp_path)
 
     def get(self, owner_id: int) -> dict | None:
         return self.load().get(str(owner_id))
@@ -142,10 +135,16 @@ class PersonalChannelRegistry:
 
     def iter_display_channels(self):
         """Yield `(owner_id, display_channel_id)` for every registered entry."""
+        for owner_id, channel_id, _ in self.iter_display_entries():
+            yield owner_id, channel_id
+
+    def iter_display_entries(self):
+        """Yield `(owner_id, display_channel_id, entry)` for every registered entry, the file read once:
+        what is kept beside the channel ids -- an owner's settings -- with no read of its own each."""
         for owner_id_str, entry in self.load().items():
             channel_id = entry.get(self.display_key)
             if channel_id:
-                yield int(owner_id_str), channel_id
+                yield int(owner_id_str), channel_id, entry
 
     def iter_management_channels(self):
         """Yield `(owner_id, management_channel_id)` for every registered entry."""

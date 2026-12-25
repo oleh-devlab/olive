@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 
 import settings
+from core.json_file import write_json
 from core.utils import get_phrases
 from modules.llm_rate_limiter import ModelConfig, RateLimitExceeded
 
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 #
 # The Interactions API is not served by the SDK's own tenacity path: it goes through the
 # generated client bundled at `google/genai/_gaos/`, which reads these same options through
-# a translation of its own. Two of its habits decide the values here.
+# a translation of its own. How it treats a 429 decides the status list here.
 #
 # 429 and 408 are deliberately absent. Left in, the generated client answers a 429 itself:
 # it sleeps for exactly what `Retry-After` names -- the header is obeyed verbatim, and
@@ -26,9 +27,9 @@ logger = logging.getLogger(__name__)
 # model) is the faster and better-informed answer, so a 429 has to arrive unslept.
 _RETRY_STATUS_CODES = [500, 502, 503, 504]
 
-# `attempts` is documented as counting the original request, and does on the tenacity path.
-# The generated client reads it as a retry count instead, so this is three requests to a
-# model there and two elsewhere. The ceiling is what matters; the exact figure is not.
+# `attempts` counts the original request, so this is two requests to a model at most. The
+# generated client read it as a retry count before google-genai 3.0 (three requests there);
+# it now agrees with the tenacity path.
 _RETRY_ATTEMPTS = 2
 _RETRY_INITIAL_DELAY = 1.0
 _RETRY_MAX_DELAY = 8.0
@@ -139,7 +140,7 @@ class LLMClient:
         """Close the API client and save the current limits state to disk."""
         try:
             data = {model.name: model.to_dict() for model in self.models}
-            self.state_file.write_text(json.dumps(data, indent=4), encoding="utf-8")
+            write_json(self.state_file, data, indent=4)
             logger.info("Saved LLM rate limits state to %s", self.state_file)
         except Exception as e:
             logger.error("Failed to save LLM rate limits state: %s", e)

@@ -9,6 +9,7 @@ from aiohttp import ClientTimeout
 from disnake.ext import commands
 
 from core.embed_cog import BaseEmbedCog
+from core.json_file import write_json
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,9 @@ class CurrencyEmbed(BaseEmbedCog):
     settings_key = "currency_update_seconds"
     default_seconds = 10
     fallback_embed: ClassVar[dict] = {"title": ":dollar: | Currency"}
+    # The embed is rebuilt every few seconds; without a pause after a failed
+    # fetch, an outage at the bank would be a request to it on every one.
+    RETRY_AFTER = timedelta(minutes=5)
 
     def __init__(self, bot):
         self.usd_eur_test = {"usd": 0, "eur": 0}
@@ -30,6 +34,7 @@ class CurrencyEmbed(BaseEmbedCog):
 
         self.last_update = None
         self.cached_currencies = None
+        self.next_attempt = datetime.min
 
         super().__init__(bot)
 
@@ -59,23 +64,30 @@ class CurrencyEmbed(BaseEmbedCog):
         logger.debug("Run currency update.")
 
         async with aiohttp.ClientSession(timeout=self.HTTP_TIMEOUT) as session, session.get(self.url) as response:
+            response.raise_for_status()
             data = await response.json()
 
-        return {
+        currencies = {
             item.get("cc"): {"rate": item.get("rate"), "date": item.get("exchangedate")}
             for item in data
             if item.get("cc") in ["USD", "EUR"]
         }
+        # An answer without the rates is a failed fetch, not news that there
+        # are none: taken as the new cache it would replace good rates with
+        # nothing, and an empty cache is fetched again on the very next tick.
+        missing = {"USD", "EUR"} - currencies.keys()
+        if missing:
+            raise ValueError(f"the bank's answer has no {', '.join(sorted(missing))}")
+        return currencies
 
     def _write_cache(self, currencies, now):
         try:
-            with open(self.CACHE_FILE, "w", encoding="utf-8") as f:
-                json.dump(
-                    {"last_update": now.strftime("%Y-%m-%d %H:%M:%S"), "currencies": currencies},
-                    f,
-                    ensure_ascii=False,
-                    indent=4,
-                )
+            write_json(
+                self.CACHE_FILE,
+                {"last_update": now.strftime("%Y-%m-%d %H:%M:%S"), "currencies": currencies},
+                ensure_ascii=False,
+                indent=4,
+            )
         except Exception as e:
             logger.error(f"[send] Error writing cache: {e}")
 
@@ -86,9 +98,8 @@ class CurrencyEmbed(BaseEmbedCog):
             self._prime_cache_from_disk()
 
         # check if cache is still valid (less than 12 hours old)
-        if self.cached_currencies and (now - self.last_update) < timedelta(hours=12):
-            currencies = self.cached_currencies
-        else:  # Try to get new data from bank
+        fresh = self.cached_currencies and (now - self.last_update) < timedelta(hours=12)
+        if not fresh and now >= self.next_attempt:  # Try to get new data from bank
             try:
                 currencies = await self._fetch_currencies()
 
@@ -97,13 +108,11 @@ class CurrencyEmbed(BaseEmbedCog):
                 self.last_update = now
                 self._write_cache(currencies, now)
             except Exception as e:
+                self.next_attempt = now + self.RETRY_AFTER
                 logger.error(f"[send] Error with currency update: {e}")
-                if not self.cached_currencies:
-                    return None
-                currencies = self.cached_currencies
 
-        if not currencies:
-            logger.warning("Neither USD nor EUR came back from the bank; keeping the previous embed.")
+        currencies = self.cached_currencies
+        if not currencies:  # nothing fetched yet, nor kept from before; the previous embed stays
             return None
 
         usd = currencies.get("USD")

@@ -1,4 +1,6 @@
+import dataclasses
 import datetime
+import unicodedata
 from dataclasses import dataclass, field
 
 from modules.automatic_timetable_py.src.data_structs import (
@@ -16,11 +18,39 @@ from modules.automatic_timetable_py.src.data_structs import (
 class Task(BaseTask):
     """
     Olive-specific Task model that extends the scheduling core's Task
-    with an ID and description.
+    with what only a person reads: an ID, a description, and the folder it is
+    kept in. The solver is handed these too and has no use for them.
     """
 
     id: int | None = None
     description: str = ""
+    folder_id: int | None = None
+
+
+# What the solver reads of a task: the fields of its own dataclass. What olive
+# adds on top -- a description, a folder -- is for the person only, so a write
+# that changes nothing but those leaves the last solve as good as a new one.
+SOLVER_TASK_FIELDS = tuple(f.name for f in dataclasses.fields(BaseTask) if f.init)
+
+
+def clean_text(text: str | None) -> str:
+    """A name or a description as it is stored: on one line, single blanks, none around it.
+
+    And composed (NFC): a letter that can be typed whole or as a letter and a
+    mark -- "й", or "и" and a breve -- is stored the one way, so two names that
+    look the same are the same text.
+    """
+    if not text:
+        return ""
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+@dataclass
+class Folder:
+    """A named group of tasks, for the person keeping them: the solver never sees one."""
+
+    name: str
+    id: int | None = None
 
 
 # Alias
@@ -96,3 +126,18 @@ class SolvedSchedule:
     skipped_task_ids: list[int] = field(default_factory=list)
     skipped_routines: list[str] = field(default_factory=list)
     status: str = ""
+    # When the solve read the data and the clock. A schedule can be shown well
+    # after it was computed, so this rather than the time of showing it is what
+    # says how current it is.
+    computed_at: datetime.datetime | None = None
+    # The user's data changed after this solve read it, and nothing solved it
+    # again: their schedule is not recalculated after changes, and is shown as
+    # it was until they ask for a new one or its timer comes round.
+    outdated: bool = False
+
+
+# The status of a schedule that has not been solved since the bot started,
+# for a user whose schedule is not recalculated on a timer: none is kept in
+# memory, and nothing solves it until they ask, or change their data with it
+# recalculated after changes.
+NOT_CALCULATED = "NOT_CALCULATED"

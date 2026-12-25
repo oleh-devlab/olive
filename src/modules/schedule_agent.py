@@ -90,9 +90,8 @@ TimeBlocks are strict periods of "busy time" when the user is unavailable (e.g.,
 
 
 class ConfirmUndoView(disnake.ui.View):
-    def __init__(self, bot, user_id: int, backup: dict, provider):
+    def __init__(self, user_id: int, backup: dict, provider):
         super().__init__(timeout=60)
-        self.bot = bot
         self.user_id = user_id
         self.backup = backup
         self.provider = provider
@@ -103,7 +102,6 @@ class ConfirmUndoView(disnake.ui.View):
             return await interaction.response.send_message("This isn't your schedule.", ephemeral=True)
 
         self.provider.restore_backup(self.user_id, self.backup)
-        self.bot.dispatch("schedule_update", interaction.channel.id)
 
         for child in self.children:
             child.disabled = True
@@ -123,9 +121,8 @@ class ConfirmUndoView(disnake.ui.View):
 
 
 class UndoScheduleView(disnake.ui.View):
-    def __init__(self, bot, user_id: int, backup_data: dict, post_run_data: dict):
+    def __init__(self, user_id: int, backup_data: dict, post_run_data: dict):
         super().__init__(timeout=UNDO_TIMEOUT_SECONDS)
-        self.bot = bot
         self.user_id = user_id
         self.backup_data = backup_data
         self.post_run_data = post_run_data
@@ -141,7 +138,7 @@ class UndoScheduleView(disnake.ui.View):
         current_state = self.provider.create_backup(self.user_id)
 
         if current_state != self.post_run_data:
-            confirm_view = ConfirmUndoView(self.bot, self.user_id, self.backup_data, self.provider)
+            confirm_view = ConfirmUndoView(self.user_id, self.backup_data, self.provider)
             await interaction.response.send_message(
                 "Attention! The schedule has changed since this action was taken. Canceling it now will undo both this action and all subsequent ones. Are you sure?",
                 view=confirm_view,
@@ -150,7 +147,6 @@ class UndoScheduleView(disnake.ui.View):
             return
 
         self.provider.restore_backup(self.user_id, self.backup_data)
-        self.bot.dispatch("schedule_update", interaction.channel.id)
 
         button.disabled = True
         button.label = "Canceled"
@@ -298,14 +294,13 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
                     kwargs = {}
                     if tools_instance.schedule_modified:
                         post_run_data = provider.create_backup(user_id)
-                        kwargs["view"] = UndoScheduleView(bot, user_id, backup_data, post_run_data)
+                        kwargs["view"] = UndoScheduleView(user_id, backup_data, post_run_data)
 
                     await send_long_message(message.channel, text_response, **kwargs)
                     break
 
                 # Execute all function calls
                 function_responses = []
-                schedule_modified = False
 
                 for fc in function_calls:
                     func_name = getattr(fc, "name", "")
@@ -328,21 +323,6 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
 
                             # Must return strings for result texts
                             result = {"result": str(res)}
-                            if func_name in [
-                                "add_task",
-                                "remove_task",
-                                "edit_task",
-                                "spend_task_time",
-                                "add_routine",
-                                "remove_routine",
-                                "edit_routine",
-                                "skip_routine",
-                                "add_time_block",
-                                "edit_time_block",
-                                "remove_time_block",
-                                "clear_completed_tasks",
-                            ]:
-                                schedule_modified = True
 
                         except Exception as e:
                             logger.warning("Tool execution error for %s: %s", func_name, str(e))
@@ -359,9 +339,6 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
 
                 # Append the function responses to the context
                 schedule_context_manager.add_function_results(channel_id_str, function_responses)
-
-                if schedule_modified:
-                    bot.dispatch("schedule_update", message.channel.id)
 
             else:
                 # Reached max iterations
@@ -380,7 +357,6 @@ async def run_schedule_agent(bot, message: disnake.Message, user_id: int):
 
         if tools_instance.schedule_modified:
             provider.restore_backup(user_id, backup_data)
-            bot.dispatch("schedule_update", message.channel.id)
             logger.info(
                 "Schedule agent for user %s was cancelled during execution, backup automatically restored.", user_id
             )
