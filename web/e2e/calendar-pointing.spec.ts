@@ -235,6 +235,21 @@ test.describe("turned off in the settings", () => {
     await settings(page).getByRole("button", { name: "Page", exact: true }).click();
     await expect(highlight(page)).toBeVisible();
   }
+  // Set in another tab, and read here on coming back to this one. That it was
+  // applied shows nowhere on the page, so it is given a moment to be.
+  async function elsewhere(page: Page, on: boolean) {
+    const read = page.waitForResponse((response) => response.url().endsWith("/api/settings"));
+    await page.evaluate(async (value) => {
+      await fetch("/api/settings/page", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ highlight_pointed: value }),
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, on);
+    await (await read).finished();
+    await page.waitForTimeout(300);
+  }
   const pointsAtNothing = async (page: Page) => {
     await row(page, "Report").hover();
     await expect(row(page, "Report")).toBeVisible();
@@ -284,23 +299,39 @@ test.describe("turned off in the settings", () => {
 
     await row(page, "Report").hover();
     await expect(calendar(page)).toHaveClass(/pointing/);
-    const set = (on: boolean) =>
-      page.evaluate(async (value) => {
-        await fetch("/api/settings/page", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ highlight_pointed: value }),
-        });
-        document.dispatchEvent(new Event("visibilitychange"));
-      }, on);
-    await set(false);
+    await elsewhere(page, false);
     await expect(calendar(page)).not.toHaveClass(/pointing/);
     // On again under a still pointer, what was pointed at before is not picked out anew.
-    const read = page.waitForResponse((response) => response.url().endsWith("/api/settings"));
-    await set(true);
-    await read;
+    await elsewhere(page, true);
     await expect(calendar(page)).not.toHaveClass(/pointing/);
     await row(page, "Read").hover();
     await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  });
+
+  test("turned off with no calendar drawn, what was pointed at is let go of all the same", async ({ page, user }) => {
+    const solve = await planned(page, user);
+    await solve([]);
+    await expect(entry(page, "Walk")).toHaveCount(0);
+    await row(page, "Read").hover();
+    await elsewhere(page, false);
+    await page.mouse.move(0, 0);
+    await solve([item("task", 2, "Read", "12:00", "12:30"), item("task", 3, "Walk", "13:00", "13:30")]);
+    await expect(entry(page, "Walk")).toBeVisible();
+    await elsewhere(page, true);
+    await expect(calendar(page)).not.toHaveClass(/pointing/);
+  });
+
+  test("the focus moved while it was off is not taken for where it was", async ({ page, user }) => {
+    await planned(page, user);
+    await row(page, "Read").getByRole("button", { name: "Edit" }).focus();
+    await expect(entry(page, "Read")).toHaveClass(/pointed/);
+    await elsewhere(page, false);
+    await row(page, "Report").getByRole("button", { name: "Edit" }).focus();
+    await elsewhere(page, true);
+    await row(page, "Walk").hover();
+    await expect(entry(page, "Walk")).toHaveClass(/pointed/);
+    await page.mouse.move(0, 0);
+    await expect(entry(page, "Walk")).not.toHaveClass(/pointed/);
+    await expect(entry(page, "Read")).not.toHaveClass(/pointed/);
   });
 });

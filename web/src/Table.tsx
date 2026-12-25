@@ -341,7 +341,9 @@ export function Table<T extends Item>({
   // a folder deleted from its heading -- says nothing: the focus is simply
   // on the page's body after the render that took it. Noticed here, after
   // every render, so the calendar is not left picking out what it pointed at.
+  // Nor is the focus followed while pointing is turned off.
   useEffect(() => {
+    if (!pointer) focused.current = null;
     if (focused.current === null || table.current?.contains(document.activeElement)) return;
     focused.current = null;
     const now = pointer?.get();

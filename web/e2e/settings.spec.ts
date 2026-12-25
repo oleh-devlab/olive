@@ -522,6 +522,68 @@ test.describe("when the schedule is recalculated", () => {
     expect((await stored(page)).recalculation.recalculate_on_change).toBe(true);
   });
 
+  test("a change crossing the opening's read loses neither what that read brings nor what is said of it", async ({ page }) => {
+    await open(page);
+    // Changed from Discord while the page was open.
+    await page.evaluate(() =>
+      fetch("/api/settings/solver", { method: "PUT", headers: { "Content-Type": "application/json" }, body: '{"planning_days": 9}' }),
+    );
+    for (const refused of [false, true]) {
+      let release: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let reads = 0;
+      await page.route("**/api/settings", async (route) => {
+        reads += 1;
+        const response = await route.fetch();
+        if (reads === 1) await released;
+        await route.fulfill({ response });
+      });
+      if (refused) {
+        await page.route("**/api/settings/recalculation", (route) => route.fulfill({ status: 500, json: { error: "Broken." } }));
+      }
+      await page.getByRole("button", { name: "Settings" }).click();
+      await section(page, "Recalculation");
+      await settings(page).getByRole("switch", { name: "After changes" }).click();
+      const said = refused ? settings(page).getByRole("alert") : settings(page).getByRole("status");
+      await expect(said).toContainText(refused ? "Broken." : "set to on");
+
+      const again = page.waitForResponse((response) => response.url().endsWith("/api/settings") && reads === 2);
+      release();
+      await (await again).finished();
+      await page.waitForTimeout(300);
+      await expect(said).toContainText(refused ? "Broken." : "set to on");
+      await expect(settings(page).getByRole("switch", { name: "After changes" })).toBeChecked();
+      await section(page, "Solver");
+      await expect(settings(page).getByRole("spinbutton", { name: "Days planned ahead" })).toHaveValue("9");
+      expect(reads).toBe(2);
+      await page.keyboard.press("Escape");
+      await page.unroute("**/api/settings");
+    }
+  });
+
+  test("a read that failed with the window closed is not said when it is opened", async ({ page }) => {
+    await open(page);
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let reads = 0;
+    await page.route("**/api/settings", async (route) => {
+      reads += 1;
+      if (reads === 1) return route.fulfill({ status: 502, json: { error: "Down." } });
+      await held;
+      return route.fallback();
+    });
+    const failed = page.waitForResponse((response) => response.url().endsWith("/api/settings"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await (await failed).finished();
+    await page.waitForTimeout(300);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await section(page, "Recalculation");
+    await expect(settings(page).getByRole("switch", { name: "After changes" })).toBeVisible();
+    await expect.poll(() => reads).toBe(2);
+    await expect(settings(page).getByRole("alert")).toHaveCount(0);
+    answer();
+  });
+
   test("settings that could not be read again offer to try again", async ({ page }) => {
     await open(page);
     await page.getByRole("button", { name: "Settings" }).click();

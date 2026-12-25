@@ -27,7 +27,14 @@ export interface SettingsRead {
   data: Record<string, unknown> | null;
   // Why reading them failed, if it did.
   problem: string | null;
+  // How many times they were asked for: on an opening, on coming back to the
+  // tab, by Try again -- not one read again for a change that crossed it.
+  asked: number;
+  // Asks for them on an opening, which starts with nothing said of a read
+  // that failed before it, perhaps with the window closed.
   again: () => void;
+  // Try again: what went wrong stays said until this one is answered.
+  retry: () => void;
   // Told of every change a section sent, once it is answered, taken or not:
   // a read sent before is answered with what the server held before it, and
   // may well be answered after it.
@@ -37,25 +44,32 @@ export interface SettingsRead {
 export function useSettingsRead(signedIn: boolean, fail: (error: unknown) => void): SettingsRead {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [reads, setReads] = useState(0);
+  const [asked, setAsked] = useState(0);
   // How many changes were answered: a read sent before one of them is
-  // dropped, since it may hold what the change replaced. What it would have
-  // brought from another tab is read again on the next opening.
+  // dropped, since it may hold what the change replaced, and sent again,
+  // since it may as well hold what another tab or Discord changed.
   const writes = useRef(0);
+  const [crossed, setCrossed] = useState(0);
 
   useEffect(() => {
     if (!signedIn) return;
     let current = true;
     const sentAfter = writes.current;
-    const stale = () => !current || writes.current !== sentAfter;
+    // Whether an answer is not to be shown: a newer read was sent, or a change crossed it.
+    const dropped = () => {
+      if (!current) return true;
+      if (writes.current === sentAfter) return false;
+      setCrossed((count) => count + 1);
+      return true;
+    };
     api<Record<string, unknown>>("GET", "/api/settings").then(
       (answer) => {
-        if (stale()) return;
+        if (dropped()) return;
         setData(answer);
         setProblem(null);
       },
       (error) => {
-        if (stale()) return;
+        if (dropped()) return;
         if (endsSession(error)) fail(error);
         else setProblem(`The settings could not be read: ${messageOf(error)}`);
       },
@@ -63,11 +77,11 @@ export function useSettingsRead(signedIn: boolean, fail: (error: unknown) => voi
     return () => {
       current = false;
     };
-  }, [signedIn, reads, fail]);
+  }, [signedIn, asked, crossed, fail]);
   useEffect(() => {
     if (!signedIn) return;
     const again = () => {
-      if (document.visibilityState === "visible") setReads((count) => count + 1);
+      if (document.visibilityState === "visible") setAsked((count) => count + 1);
     };
     document.addEventListener("visibilitychange", again);
     return () => document.removeEventListener("visibilitychange", again);
@@ -76,7 +90,12 @@ export function useSettingsRead(signedIn: boolean, fail: (error: unknown) => voi
   return {
     data,
     problem,
-    again: () => setReads((count) => count + 1),
+    asked,
+    again: () => {
+      setProblem(null);
+      setAsked((count) => count + 1);
+    },
+    retry: () => setAsked((count) => count + 1),
     wrote: () => {
       writes.current += 1;
     },
@@ -120,16 +139,21 @@ export function useKeptSettings<S extends object, L>({
     written && written.over === read.data ? written.value : ((read.data?.[key] as S | undefined) ?? null);
   const limits = ((limitsKey && read.data?.[limitsKey]) as L | undefined) || null;
   const [notice, setNotice] = useState<Notice | null>(null);
-  // A choice refused, which no field of its own can say -- over the read it
-  // was made after, like what was written; else why reading them failed.
-  const [refused, setRefused] = useState<{ over: SettingsRead["data"]; text: string } | null>(null);
-  const refusal = refused && refused.over === read.data ? refused.text : null;
+  // A choice refused, which no field of its own can say, until they are asked
+  // for anew -- not merely read again, as they are when a read crossed that
+  // very choice; else why reading them failed.
+  const [refused, setRefused] = useState<{ asked: number; text: string } | null>(null);
+  const refusal = refused && refused.asked === read.asked ? refused.text : null;
   const problem = refusal ?? read.problem;
   // The read the writes are made over, for an answer that comes after a newer read.
   const readNow = useRef(read.data);
   useEffect(() => {
     readNow.current = read.data;
   }, [read.data]);
+  const askedNow = useRef(read.asked);
+  useEffect(() => {
+    askedNow.current = read.asked;
+  }, [read.asked]);
   // The last change written, which the next one waits for.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   // Whether the window is open, for what is answered after a change was sent.
@@ -181,7 +205,7 @@ export function useKeptSettings<S extends object, L>({
     return write;
   }
 
-  const refuse = (error: unknown) => setRefused({ over: readNow.current, text: messageOf(error) });
+  const refuse = (error: unknown) => setRefused({ asked: askedNow.current, text: messageOf(error) });
 
   function putBack<K extends keyof S>(name: K, value: S[K], what: string) {
     setNotice(null);
@@ -217,8 +241,8 @@ export function useKeptSettings<S extends object, L>({
   }
 
   // Try again is for a read that failed; a refusal is answered by choosing again.
-  const retryRead = refusal === null && read.problem ? read.again : undefined;
-  return { settings, limits, notice, problem, retryRead, set, choose, switching, flip, retry: read.again };
+  const retryRead = refusal === null && read.problem ? read.retry : undefined;
+  return { settings, limits, notice, problem, retryRead, set, choose, switching, flip, retry: read.retry };
 }
 
 // What a section shows until its settings are read: that they are being read,

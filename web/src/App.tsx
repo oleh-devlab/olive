@@ -371,9 +371,14 @@ export default function App({ loginError }: { loginError?: string }) {
   // Whether what is pointed at in a table is picked out in the calendar and
   // the other way round, as it is until the settings say otherwise. Off,
   // neither side is handed the store: they tell of nothing and draw nothing
-  // anew, and the calendar lets go of what was pointed at as it is taken away.
+  // anew.
   const highlight =
     pageSettings.switching.highlight_pointed ?? pageSettings.settings?.highlight_pointed ?? true;
+  // What was pointed at as it was turned off is let go of here: there may be
+  // no calendar drawn to do it, and it would be picked out when on again.
+  useEffect(() => {
+    if (!highlight) pointer.set(null);
+  }, [highlight, pointer]);
 
   const onTasksLoaded = useCallback((data: Listing) => {
     setTasksLoaded(true);
