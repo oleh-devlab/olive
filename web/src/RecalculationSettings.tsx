@@ -1,8 +1,6 @@
-import { useRef, useState } from "react";
-
 import { formatSeconds } from "./dates";
 import { NumberSetting, Switch } from "./SettingsDialog";
-import { type SettingsRead, SettingsLoading, SettingsNotice, useKeptSettings } from "./keptSettings";
+import { type SettingsRead, SettingsLoading, SettingsNotice, onOff, useKeptSettings } from "./keptSettings";
 
 // When the schedule is worked out again without being asked, as
 // `/schedule_channel recalculation` sets it in Discord: kept on the server
@@ -21,8 +19,7 @@ interface Limits {
 }
 
 // As the page says them elsewhere: a switch on or off, a timer as the header says it.
-const onOff = (value: unknown): string =>
-  typeof value === "boolean" ? (value ? "on" : "off") : formatSeconds(Number(value));
+const worded = (value: boolean | number): string => (typeof value === "boolean" ? onOff(value) : formatSeconds(value));
 
 export function RecalculationSettings({
   open,
@@ -50,29 +47,9 @@ export function RecalculationSettings({
     onChange,
     notify,
     fail,
-    show: onOff,
+    show: worded,
   });
-  const { settings, limits, set, choose } = kept;
-  // A switch shows what it was switched to while that is sent, rather than
-  // stay as it was until the server answers; refused, it goes back.
-  const [switching, setSwitching] = useState<Partial<Recalculation>>({});
-  // Which flip of each switch is the latest: an earlier one answered lets go
-  // of nothing a later one still shows, or a switch flipped twice in a row
-  // would show the first answer before the second.
-  const flips = useRef<Record<string, number>>({});
-  function flip(name: "recalculate_on_change" | "recalculate_on_timer", on: boolean, what: string) {
-    const mine = (flips.current[name] ?? 0) + 1;
-    flips.current[name] = mine;
-    setSwitching((now) => ({ ...now, [name]: on }));
-    void choose(name, on, what).finally(() => {
-      if (flips.current[name] !== mine) return;
-      setSwitching((now) => {
-        const rest = { ...now };
-        delete rest[name];
-        return rest;
-      });
-    });
-  }
+  const { settings, limits, set, switching, flip } = kept;
 
   if (!settings || !limits) return <SettingsLoading problem={kept.problem} retry={kept.retry} />;
 

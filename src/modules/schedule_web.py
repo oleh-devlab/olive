@@ -296,6 +296,7 @@ class ScheduleWebApp:
             web.get("/api/settings", self.get_settings),
             web.put("/api/settings/solver", self.set_solver_settings),
             web.put("/api/settings/recalculation", self.set_recalculation_settings),
+            web.put("/api/settings/page", self.set_page_settings),
             web.get("/api/tasks", self.list_tasks),
             web.get("/api/routines", self.list_routines),
             web.get("/api/time-blocks", self.list_time_blocks),
@@ -473,7 +474,7 @@ class ScheduleWebApp:
 
     async def get_settings(self, request: web.Request) -> web.Response:
         """The user's settings, each as set or at its default, and what each may be:
-        the solver's, and when their schedule is solved again on its own."""
+        the solver's, when their schedule is solved again on its own, and how the page shows things."""
         user_id = self._user_id(request)
         return web.json_response(
             {
@@ -481,6 +482,7 @@ class ScheduleWebApp:
                 "solver_limits": solver_setting_limits(),
                 "recalculation": self.provider.recalculation_settings(user_id),
                 "recalculation_limits": recalculation_limits(),
+                "page": self.provider.page_settings(user_id),
             }
         )
 
@@ -510,6 +512,15 @@ class ScheduleWebApp:
             if not self.provider.update_recalculation_settings(user_id, _object(body)):
                 raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
         return web.json_response({"recalculation": self.provider.recalculation_settings(user_id)})
+
+    async def set_page_settings(self, request: web.Request) -> web.Response:
+        """Some of how the page shows things, by name: the page's alone, so nobody else is told. Answers with them all."""
+        user_id = self._user_id(request)
+        body = await self._json_body(request)
+        with _as_http_errors():
+            if not self.provider.update_page_settings(user_id, _object(body)):
+                raise ScheduleItemNotFoundError("You have no schedule channel to keep settings by.")
+        return web.json_response({"page": self.provider.page_settings(user_id)})
 
     def _schedule_json(self, user_id: int, schedule: SolvedSchedule) -> dict:
         """The solve with everything the Discord message says above it of when it is solved again."""

@@ -22,7 +22,7 @@ import { createPointer } from "./pointing";
 import { Schedule, planFacts, solveFacts } from "./Schedule";
 import { Choice, SettingsDialog, Switch } from "./SettingsDialog";
 import { RecalculationSettings } from "./RecalculationSettings";
-import { useSettingsRead } from "./keptSettings";
+import { SettingsLoading, SettingsNotice, onOff, useKeptSettings, useSettingsRead } from "./keptSettings";
 import { SolverSettings } from "./SolverSettings";
 import { Button, Table, type Reload } from "./Table";
 import { ROUTINES, TASKS, TIME_BLOCKS } from "./tables";
@@ -247,6 +247,11 @@ function sessionEnd(error: ApiError): View | null {
   return null;
 }
 
+// How the page shows things, kept on the server for every browser of the user's.
+interface PageSettings {
+  highlight_pointed: boolean;
+}
+
 export default function App({ loginError }: { loginError?: string }) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [status, setStatus] = useState<Status>({ text: "", kind: "ok" });
@@ -351,8 +356,24 @@ export default function App({ loginError }: { loginError?: string }) {
     if (ended) return setView(ended);
     setStatus({ text: failure.message, kind: "error" });
   }, []);
-  // The settings kept on the server, read once for every section of the window.
-  const settingsRead = useSettingsRead(settingsOpen, fail);
+  // The settings kept on the server, read once for every section of the
+  // window and for the page itself, which goes by its own with it closed.
+  const settingsRead = useSettingsRead(view.kind === "app", fail);
+  const pageSettings = useKeptSettings<PageSettings, never>({
+    open: settingsOpen,
+    read: settingsRead,
+    key: "page",
+    path: "/api/settings/page",
+    notify,
+    fail,
+    show: onOff,
+  });
+  // Whether what is pointed at in a table is picked out in the calendar and
+  // the other way round, as it is until the settings say otherwise. Off,
+  // neither side is handed the store: they tell of nothing and draw nothing
+  // anew, and the calendar lets go of what was pointed at as it is taken away.
+  const highlight =
+    pageSettings.switching.highlight_pointed ?? pageSettings.settings?.highlight_pointed ?? true;
 
   const onTasksLoaded = useCallback((data: Listing) => {
     setTasksLoaded(true);
@@ -527,7 +548,10 @@ export default function App({ loginError }: { loginError?: string }) {
                   className="ghost"
                   title="Settings"
                   aria-label="Settings"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => {
+                    settingsRead.again();
+                    setSettingsOpen(true);
+                  }}
                 >
                   <Sliders />
                 </button>
@@ -593,7 +617,7 @@ export default function App({ loginError }: { loginError?: string }) {
                 onScrollChange={scrollIn}
                 onSolved={setSolved}
                 tasks={tasks}
-                pointer={pointer}
+                pointer={highlight ? pointer : undefined}
                 onSkip={skipFromCalendar}
               />
             </div>
@@ -706,7 +730,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   reload={tasksReload}
                   folding={[folded, setFolded]}
                   query={queryOf("tasks")}
-                  pointing={{ pointer, kind: "task" }}
+                  pointing={highlight ? { pointer, kind: "task" } : undefined}
                   groupsShown={foldersShown}
                   actions={(task) => (
                     <Button icon={<Stopwatch />} title="Log time spent" onClick={() => setSpending(task)} />
@@ -759,7 +783,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onChange={dataChanged}
                   reload={routinesReload}
                   query={queryOf("routines")}
-                  pointing={{ pointer, kind: "routine" }}
+                  pointing={highlight ? { pointer, kind: "routine" } : undefined}
                   actions={(routine) => (
                     <Button icon={<SkipForward />} title="Skip" onClick={() => setSkipping({ routine })} />
                   )}
@@ -786,7 +810,7 @@ export default function App({ loginError }: { loginError?: string }) {
                   onLoaded={onBlocksLoaded}
                   onChange={dataChanged}
                   query={queryOf("time-blocks")}
-                  pointing={{ pointer, kind: "time_block" }}
+                  pointing={highlight ? { pointer, kind: "time_block" } : undefined}
                 />
               </div>
             </section>
@@ -822,7 +846,7 @@ export default function App({ loginError }: { loginError?: string }) {
             {
               id: "page",
               title: "Page",
-              kept: "The same as the buttons on the page, and kept where they are: in this browser.",
+              kept: "The same as the buttons on the page, and kept where they are: in this browser. The highlighting has no button, and is kept with your schedule, for every browser you use.",
               content: (
                 <>
                   <Switch
@@ -855,6 +879,23 @@ export default function App({ loginError }: { loginError?: string }) {
                     checked={foldersShown}
                     onChange={showFolders}
                   />
+                  {pageSettings.settings ? (
+                    <>
+                      <Switch
+                        label="Highlight what you point at"
+                        hint="Pointing at a row or a folder picks it out in the calendar and dims the rest; pointing at an entry in the calendar marks its row."
+                        checked={highlight}
+                        onChange={(on) => pageSettings.flip("highlight_pointed", on, "Highlighting")}
+                      />
+                      <SettingsNotice
+                        notice={pageSettings.notice}
+                        problem={pageSettings.problem}
+                        retry={pageSettings.retryRead}
+                      />
+                    </>
+                  ) : (
+                    <SettingsLoading problem={pageSettings.problem} retry={pageSettings.retry} />
+                  )}
                 </>
               ),
             },

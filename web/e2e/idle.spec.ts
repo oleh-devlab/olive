@@ -39,7 +39,7 @@ test("left open, the page asks for nothing and writes nothing", async ({ page, c
   expect(requests).toEqual([]);
 });
 
-test("coming back to the tab reads the schedule again, once", async ({ page }) => {
+test("coming back to the tab reads the schedule and the settings again, once each", async ({ page }) => {
   await open(page);
   const requests: string[] = [];
   page.on("request", (request) => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
@@ -52,5 +52,5 @@ test("coming back to the tab reads the schedule again, once", async ({ page }) =
   });
   await read;
   await page.waitForTimeout(300);
-  expect(requests).toEqual(["GET /api/schedule"]);
+  expect(requests.sort()).toEqual(["GET /api/schedule", "GET /api/settings"]);
 });

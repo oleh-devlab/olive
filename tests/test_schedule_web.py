@@ -1347,6 +1347,22 @@ class TestSettings(SignedInTestCase):
         response = await self.client.put("/api/settings/solver", json={"planning_days": 21})
         self.assertEqual(response.status, 404, await response.text())
 
+    async def test_how_the_page_shows_things_is_kept_and_the_discord_message_not_told(self):
+        self.assertEqual((await (await self.client.get("/api/settings")).json())["page"], {"highlight_pointed": True})
+        self.redrawn.clear()
+        response = await self.client.put("/api/settings/page", json={"highlight_pointed": False})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(await response.json(), {"page": {"highlight_pointed": False}})
+        self.assertEqual((await (await self.client.get("/api/settings")).json())["page"], {"highlight_pointed": False})
+        self.assertEqual(self.redrawn, [])
+
+        for body in ({"highlight_pointed": 1}, {"planning_days": 21}, {}, []):
+            with self.subTest(body=body):
+                self.assertEqual((await self.client.put("/api/settings/page", json=body)).status, 400)
+        schedule_provider.channels_registry.save({})
+        response = await self.client.put("/api/settings/page", json={"highlight_pointed": True})
+        self.assertEqual(response.status, 404, await response.text())
+
     async def test_when_it_is_recalculated_is_read_with_what_the_timer_may_be(self):
         body = await (await self.client.get("/api/settings")).json()
         self.assertEqual(

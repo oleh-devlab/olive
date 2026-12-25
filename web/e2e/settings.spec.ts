@@ -275,23 +275,24 @@ function readAfterWrite(page: Page): Promise<{ outdated: boolean }> {
   });
 }
 
-test("the settings are read once for all the sections, on each opening", async ({ page }) => {
-  await open(page);
+test("the settings are read once for all the sections, as the page opens and on each opening", async ({ page }) => {
   const reads: string[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && request.url().endsWith("/api/settings")) reads.push(request.url());
   });
+  await open(page);
+  await expect.poll(() => reads.length).toBe(1);
 
   await page.getByRole("button", { name: "Settings" }).click();
   await section(page, "Solver");
   await expect(settings(page).getByRole("spinbutton", { name: "Days planned ahead" })).toBeVisible();
   await section(page, "Recalculation");
   await expect(settings(page).getByRole("switch", { name: "After changes" })).toBeVisible();
-  expect(reads).toHaveLength(1);
+  expect(reads).toHaveLength(2);
 
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Settings" }).click();
-  await expect.poll(() => reads.length).toBe(2);
+  await expect.poll(() => reads.length).toBe(3);
 });
 
 test.describe("when the schedule is recalculated", () => {

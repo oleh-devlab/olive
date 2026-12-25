@@ -4,9 +4,9 @@ import { ApiError, api } from "./api";
 
 // Settings kept on the server beside the user's channel, a group of them read
 // from GET /api/settings under `key` and set one at a time through `path`,
-// which answers with the whole group as it is then: the solver's, and when
-// the schedule is recalculated on its own. Each group's section of the
-// window works the same way, so it is written once, here.
+// which answers with the whole group as it is then: the solver's, when the
+// schedule is recalculated on its own, and how the page shows things. Each
+// group's section of the window works the same way, so it is written once, here.
 //
 // Changes are written one after another, in the order they were made -- a
 // second sent before the first is answered could be answered first, and the
@@ -19,20 +19,22 @@ import { ApiError, api } from "./api";
 type Notice = { text: string; undo?: () => void };
 
 // GET /api/settings as last read: every group in one answer, read once for
-// all the sections -- on each opening of the window, and on coming back to the
-// tab with it open, since another tab, or Discord, may have changed them meanwhile.
+// all the sections and the page itself -- once signed in, since the page goes
+// by some of them with the window closed; on each opening of the window
+// (`again`); and on coming back to the tab, since another tab, or Discord, may
+// have changed them meanwhile.
 export interface SettingsRead {
   data: Record<string, unknown> | null;
   // Why reading them failed, if it did.
   problem: string | null;
-  retry: () => void;
+  again: () => void;
   // Told of every change a section sent, once it is answered, taken or not:
   // a read sent before is answered with what the server held before it, and
   // may well be answered after it.
   wrote: () => void;
 }
 
-export function useSettingsRead(open: boolean, fail: (error: unknown) => void): SettingsRead {
+export function useSettingsRead(signedIn: boolean, fail: (error: unknown) => void): SettingsRead {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
@@ -42,7 +44,7 @@ export function useSettingsRead(open: boolean, fail: (error: unknown) => void): 
   const writes = useRef(0);
 
   useEffect(() => {
-    if (!open) return;
+    if (!signedIn) return;
     let current = true;
     const sentAfter = writes.current;
     const stale = () => !current || writes.current !== sentAfter;
@@ -61,20 +63,20 @@ export function useSettingsRead(open: boolean, fail: (error: unknown) => void): 
     return () => {
       current = false;
     };
-  }, [open, reads, fail]);
+  }, [signedIn, reads, fail]);
   useEffect(() => {
-    if (!open) return;
+    if (!signedIn) return;
     const again = () => {
       if (document.visibilityState === "visible") setReads((count) => count + 1);
     };
     document.addEventListener("visibilitychange", again);
     return () => document.removeEventListener("visibilitychange", again);
-  }, [open]);
+  }, [signedIn]);
 
   return {
     data,
     problem,
-    retry: () => setReads((count) => count + 1),
+    again: () => setReads((count) => count + 1),
     wrote: () => {
       writes.current += 1;
     },
@@ -86,13 +88,13 @@ export interface KeptSettingsOptions<S> {
   open: boolean;
   // The settings as read for every section (`useSettingsRead`).
   read: SettingsRead;
-  // Where the group is in GET /api/settings, and where its limits are.
+  // Where the group is in GET /api/settings, and where its limits are, if it has any.
   key: string;
-  limitsKey: string;
+  limitsKey?: string;
   // Where one of them is set, answered with the group under `key`.
   path: string;
-  // Told of every change the server took: the schedule may have to be read again.
-  onChange: () => void;
+  // Told of every change the server took, for a group the schedule goes by: it may have to be read again.
+  onChange?: () => void;
   // The page's own line, for what is said once the window is closed.
   notify: (text: string, undo?: () => void) => void;
   fail: (error: unknown) => void;
@@ -116,7 +118,7 @@ export function useKeptSettings<S extends object, L>({
   const [written, setWritten] = useState<{ over: SettingsRead["data"]; value: S } | null>(null);
   const settings =
     written && written.over === read.data ? written.value : ((read.data?.[key] as S | undefined) ?? null);
-  const limits = (read.data?.[limitsKey] as L | undefined) ?? null;
+  const limits = ((limitsKey && read.data?.[limitsKey]) as L | undefined) || null;
   const [notice, setNotice] = useState<Notice | null>(null);
   // A choice refused, which no field of its own can say -- over the read it
   // was made after, like what was written; else why reading them failed.
@@ -168,7 +170,7 @@ export function useKeptSettings<S extends object, L>({
       const was = undo === undefined ? settingsNow.current?.[name] : undefined;
       settingsNow.current = now;
       setWritten({ over: readNow.current, value: now });
-      onChange();
+      onChange?.();
       if (undo !== undefined) say({ text: `${what} is back to ${show(now[name])}.` });
       else if (was !== undefined && was !== now[name]) {
         say({ text: `${what} set to ${show(now[name])}.`, undo: () => void putBack(name, was, what) });
@@ -193,9 +195,30 @@ export function useKeptSettings<S extends object, L>({
     return set(name, value, what).catch(refuse);
   }
 
+  // A switch shows what it was switched to while that is sent, rather than
+  // stay as it was until the server answers; refused, it goes back.
+  const [switching, setSwitching] = useState<Partial<S>>({});
+  // Which flip of each switch is the latest: an earlier one answered lets go
+  // of nothing a later one still shows, or a switch flipped twice in a row
+  // would show the first answer before the second.
+  const flips = useRef<Partial<Record<keyof S, number>>>({});
+  function flip<K extends keyof S>(name: K, on: S[K], what: string) {
+    const mine = (flips.current[name] ?? 0) + 1;
+    flips.current[name] = mine;
+    setSwitching((now) => ({ ...now, [name]: on }));
+    void choose(name, on, what).finally(() => {
+      if (flips.current[name] !== mine) return;
+      setSwitching((now) => {
+        const rest = { ...now };
+        delete rest[name];
+        return rest;
+      });
+    });
+  }
+
   // Try again is for a read that failed; a refusal is answered by choosing again.
-  const retryRead = refusal === null && read.problem ? read.retry : undefined;
-  return { settings, limits, notice, problem, retryRead, set, choose, retry: read.retry };
+  const retryRead = refusal === null && read.problem ? read.again : undefined;
+  return { settings, limits, notice, problem, retryRead, set, choose, switching, flip, retry: read.again };
 }
 
 // What a section shows until its settings are read: that they are being read,
@@ -256,5 +279,8 @@ export function SettingsNotice({
 const endsSession = (error: unknown): boolean =>
   error instanceof ApiError &&
   (error.status === 401 || (error.status === 403 && !error.message.startsWith("Cross-origin")));
+
+// A switch as the line under it says it.
+export const onOff = (on: boolean): string => (on ? "on" : "off");
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

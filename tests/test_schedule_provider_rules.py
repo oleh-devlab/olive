@@ -1062,6 +1062,48 @@ class TestSolverSettings(ProviderTestCase):
         self.assertFalse(self.provider.update_schedule_settings(USER + 1, {"planning_days": 21}))
 
 
+class TestPageSettings(ProviderTestCase):
+    """How the page shows things is kept beside the channel, and is nobody else's concern."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(schedule_provider.channels_registry, "path", Path(tmp.name) / "channels.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1}})
+
+    def test_one_is_on_until_turned_off_and_leaves_the_rest_of_the_entry(self):
+        self.assertEqual(self.provider.page_settings(USER), {"highlight_pointed": True})
+        self.assertTrue(self.provider.update_page_settings(USER, {"highlight_pointed": False}))
+        self.assertEqual(self.provider.page_settings(USER), {"highlight_pointed": False})
+        self.assertEqual(schedule_provider.channels_registry.get(USER), {"channel_id": 1, "highlight_pointed": False})
+
+    def test_neither_a_solve_nor_the_message_is_told(self):
+        before = schedule_provider.data_revision(USER)
+        with mock.patch.object(schedule_provider, "_shown_changed") as shown:
+            self.provider.update_page_settings(USER, {"highlight_pointed": False})
+        shown.assert_not_called()
+        self.assertEqual(schedule_provider.data_revision(USER), before)
+
+    def test_one_set_to_what_it_is_writes_nothing(self):
+        self.provider.update_page_settings(USER, {"highlight_pointed": False})
+        with mock.patch.object(self.provider, "save_channels") as save:
+            self.assertTrue(self.provider.update_page_settings(USER, {"highlight_pointed": False}))
+        save.assert_not_called()
+
+    def test_what_it_may_not_be_is_refused_and_a_hand_edit_reads_as_not_set(self):
+        for changes in ({}, {"highlight_pointed": 0}, {"highlight_pointed": "off"}, {"planning_days": 5}):
+            with self.subTest(changes=changes), self.assertRaises(ScheduleValidationError):
+                self.provider.update_page_settings(USER, changes)
+        schedule_provider.channels_registry.save({str(USER): {"channel_id": 1, "highlight_pointed": 0}})
+        self.assertIs(self.provider.page_settings(USER)["highlight_pointed"], True)
+
+    def test_without_a_channel_there_is_nothing_to_keep_it_by(self):
+        self.assertFalse(self.provider.update_page_settings(USER + 1, {"highlight_pointed": False}))
+
+
 class TestRecalculationSettings(ProviderTestCase):
     """When a schedule is solved again on its own is the user's to set, within the operator's limits."""
 

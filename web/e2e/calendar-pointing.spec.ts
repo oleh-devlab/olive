@@ -226,3 +226,81 @@ async function centre(locator: ReturnType<Page["locator"]>): Promise<[number, nu
   const box = (await locator.boundingBox())!;
   return [box.x + box.width / 2, box.y + box.height / 2];
 }
+
+test.describe("turned off in the settings", () => {
+  const settings = (page: Page) => page.getByRole("dialog", { name: "Settings" });
+  const highlight = (page: Page) => settings(page).getByRole("switch", { name: "Highlight what you point at" });
+  async function openPageSettings(page: Page) {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await settings(page).getByRole("button", { name: "Page", exact: true }).click();
+    await expect(highlight(page)).toBeVisible();
+  }
+  const pointsAtNothing = async (page: Page) => {
+    await row(page, "Report").hover();
+    await expect(row(page, "Report")).toBeVisible();
+    await expect(calendar(page)).not.toHaveClass(/pointing/);
+    await row(page, "Read").getByRole("button", { name: "Edit" }).focus();
+    await expect(calendar(page)).not.toHaveClass(/pointing/);
+    await entry(page, "Walk").hover();
+    await expect(row(page, "Walk")).not.toHaveClass(/pointed/);
+    await expect(entry(page, "Walk")).not.toHaveClass(/pointed/);
+  };
+
+  test("nothing is picked out either way, in any browser of the user's, until it is on again", async ({ page, user }) => {
+    await planned(page, user);
+    await openPageSettings(page);
+    await highlight(page).uncheck();
+    await expect(settings(page).getByRole("status")).toContainText("Highlighting set to off.");
+    await page.keyboard.press("Escape");
+    await pointsAtNothing(page);
+
+    // Kept with the schedule, not in this browser, and read with the window closed.
+    expect(await page.evaluate(() => Object.keys(window.localStorage).filter((key) => key.includes("highlight")))).toEqual([]);
+    const read = page.waitForResponse((response) => response.url().endsWith("/api/settings"));
+    await page.reload();
+    await read;
+    await expect(entry(page, "Walk")).toBeVisible();
+    await pointsAtNothing(page);
+
+    await openPageSettings(page);
+    await expect(highlight(page)).not.toBeChecked();
+    await highlight(page).check();
+    await page.keyboard.press("Escape");
+    await row(page, "Report").hover();
+    await expect(entry(page, "Report").first()).toHaveClass(/pointed/);
+    await entry(page, "Walk").hover();
+    await expect(row(page, "Walk")).toHaveClass(/pointed/);
+  });
+
+  test("refused, it goes back to what it was; turned off elsewhere, it lets go of what is pointed at", async ({ page, user }) => {
+    await planned(page, user);
+    await openPageSettings(page);
+    await page.route("**/api/settings/page", (route) => route.fulfill({ status: 500, json: { error: "Broken." } }));
+    await highlight(page).click();
+    await expect(settings(page).getByRole("alert")).toContainText("Broken.");
+    await expect(highlight(page)).toBeChecked();
+    await page.unroute("**/api/settings/page");
+    await page.keyboard.press("Escape");
+
+    await row(page, "Report").hover();
+    await expect(calendar(page)).toHaveClass(/pointing/);
+    const set = (on: boolean) =>
+      page.evaluate(async (value) => {
+        await fetch("/api/settings/page", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ highlight_pointed: value }),
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, on);
+    await set(false);
+    await expect(calendar(page)).not.toHaveClass(/pointing/);
+    // On again under a still pointer, what was pointed at before is not picked out anew.
+    const read = page.waitForResponse((response) => response.url().endsWith("/api/settings"));
+    await set(true);
+    await read;
+    await expect(calendar(page)).not.toHaveClass(/pointing/);
+    await row(page, "Read").hover();
+    await expect(entry(page, "Read")).toHaveClass(/pointed/);
+  });
+});

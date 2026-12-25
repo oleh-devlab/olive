@@ -1212,6 +1212,23 @@ def _recalculation_setting(name: str, value: object) -> bool | int:
     return int(value)
 
 
+# How the web page shows things, where the user wants it the same in every
+# browser of theirs: nothing the bot or a solve reads.
+_PAGE_DEFAULTS = {
+    # Whether what is pointed at in a table is picked out in the calendar, and the other way round.
+    "highlight_pointed": True,
+}
+
+
+def _page_setting(name: str, value: object) -> bool:
+    """One of the page's own settings, as it is stored, or refused."""
+    if name not in _PAGE_DEFAULTS:
+        raise ScheduleValidationError(f"There is no page setting {name!r}.")
+    if not isinstance(value, bool):
+        raise ScheduleValidationError(f"'{name}' must be true or false.")
+    return value
+
+
 class ScheduleProvider:
 
     def _load_data(self, user_id: int) -> dict:
@@ -1335,13 +1352,22 @@ class ScheduleProvider:
         if not changes:
             raise ScheduleValidationError("Nothing to change.")
         settled = {name: _solver_setting(name, value) for name, value in changes.items()}
+        return self._keep_settings(user_id, settled, lambda: _data_changed(user_id))
+
+    def _keep_settings(self, user_id: int, settled: dict, changed: Callable[[], None] | None = None) -> bool:
+        """
+        Stores settings already kept to their rules beside the user's channel
+        ids, and calls `changed` if that wrote anything: one set to what it is
+        writes nothing. False when there is no channel to keep them by.
+        """
         data = self.load_channels()
         entry = data.get(str(user_id))
         if entry is None:
             return False
         # Against what is stored, not what is in force: one set to its default
         # is the user's from then on, and stays when the operator moves the
-        # default; and a value stored in another type is stored again in its own.
+        # default; and a value stored in another type (`True == 1`) is stored
+        # again in its own.
         if all(
             name in entry and type(entry[name]) is type(value) and entry[name] == value
             for name, value in settled.items()
@@ -1349,7 +1375,8 @@ class ScheduleProvider:
             return True
         entry.update(settled)
         self.save_channels(data)
-        _data_changed(user_id)
+        if changed:
+            changed()
         return True
 
     def recalculation_settings(self, user_id: int, stored: dict | None = None) -> dict:
@@ -1385,21 +1412,30 @@ class ScheduleProvider:
         if not changes:
             raise ScheduleValidationError("Nothing to change.")
         settled = {name: _recalculation_setting(name, value) for name, value in changes.items()}
-        data = self.load_channels()
-        entry = data.get(str(user_id))
-        if entry is None:
-            return False
-        # `True == 1`: a value stored in another type is stored again in its own.
-        if all(
-            name in entry and type(entry[name]) is type(value) and entry[name] == value
-            for name, value in settled.items()
-        ):
-            return True
-        entry.update(settled)
-        self.save_channels(data)
         # The message says how it is recalculated, and one turned on may solve it now.
-        _shown_changed(user_id)
-        return True
+        return self._keep_settings(user_id, settled, lambda: _shown_changed(user_id))
+
+    def page_settings(self, user_id: int) -> dict:
+        """How the web page shows things, each as the user set it or at its default.
+
+        One stored as anything but true or false -- a hand edit -- reads as not set.
+        """
+        stored = self.get_settings(user_id)
+        return {
+            name: stored[name] if isinstance(stored.get(name), bool) else default
+            for name, default in _PAGE_DEFAULTS.items()
+        }
+
+    def update_page_settings(self, user_id: int, changes: dict) -> bool:
+        """
+        Sets some of how the web page shows things, refused whole if any one
+        is not what it may be. False when the user has no schedule channel to
+        keep them by. No solve reads them and the Discord message shows none,
+        so neither is told.
+        """
+        if not changes:
+            raise ScheduleValidationError("Nothing to change.")
+        return self._keep_settings(user_id, {name: _page_setting(name, value) for name, value in changes.items()})
 
     def create_backup(self, user_id: int) -> dict:
         return self._load_data(user_id)
